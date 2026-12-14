@@ -8,16 +8,16 @@ Promotional text (optional):
 Need to settle something? Tap the screen and let the coin decide.
 
 Description:
-The simplest coin flip on the App Store.
+Two ways to flip.
 
-Tap anywhere on the screen and a shiny gold coin spins into the air, flips over and over, and lands on heads or tails. Every flip is completely random.
+DECIDE: Tap anywhere and a shiny gold coin spins into the air, flips over and over, and lands on heads or tails. Perfect for settling arguments or picking who goes first.
 
-• One tap, one flip
+GUESS: Call it before the flip. Pick Heads or Tails and see how long you can keep guessing right. When your luck runs out, see if your streak tops the high score list for your zip code, your country or the whole world.
+
 • Smooth 3D flip animation with haptic feedback
-• No ads, no accounts, no tracking
-• Works offline
-
-Perfect for settling arguments, picking who goes first, or making quick decisions.
+• Streak counter and personal best
+• Optional Game Center high score lists: local, national and global
+• No ads, no tracking
 
 Keywords (max 100 chars, comma separated, no spaces needed):
 coin,flip,toss,heads,tails,decide,decision,random,choose,kron,mynt
@@ -26,5 +26,5 @@ Support URL:            https://andersn-rgb.github.io/flip-a-coin/
 Privacy Policy URL:     https://andersn-rgb.github.io/flip-a-coin/privacy.html
 Copyright:              2026 Your Name
 
-App Privacy:            "Data Not Collected"
-Review notes:           Tap anywhere to flip the coin. No login required.
+App Privacy (1.1):      Coarse Location, User ID, Gameplay Content -> App Functionality, linked to user, not used for tracking
+Review notes:           Start screen offers Decide (tap anywhere to flip) and Guess (pick Heads or Tails, streak until a wrong guess, then Game Over with high scores). Game Center and location are optional; the app works fully without them.
