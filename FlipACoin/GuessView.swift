@@ -20,6 +20,7 @@ struct GuessView: View {
     @State private var streak = 0
     @State private var message = "Heads or tails?"
     @State private var gameOver: GameOverInfo?
+    @State private var milestone: Milestone?
     @State private var correctGuesses = 0
     @State private var misses = 0
 
@@ -56,10 +57,17 @@ struct GuessView: View {
                     GuessButton(title: "Heads", symbol: "crown.fill") { guess(heads: true) }
                     GuessButton(title: "Tails", symbol: "star.fill") { guess(heads: false) }
                 }
-                .disabled(coin.isFlipping || gameOver != nil)
+                .disabled(coin.isFlipping || gameOver != nil || milestone != nil)
                 .opacity(coin.isFlipping ? 0.6 : 1)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 16)
+            }
+
+            if let milestone {
+                MilestoneView(milestone: milestone) {
+                    withAnimation(.spring(duration: 0.35)) { self.milestone = nil }
+                }
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
 
             if let gameOver {
@@ -72,6 +80,7 @@ struct GuessView: View {
         }
         .sensoryFeedback(.success, trigger: correctGuesses)
         .sensoryFeedback(.error, trigger: misses)
+        .sensoryFeedback(.success, trigger: milestone?.streak)
         .onAppear { scores.lookUpPostalCodeIfNeeded() }
     }
 
@@ -82,6 +91,9 @@ struct GuessView: View {
                 correctGuesses += 1
                 message = "\(side)! Correct"
                 withAnimation(.spring(duration: 0.35, bounce: 0.5)) { streak += 1 }
+                if let reached = Milestone.reached(streak) {
+                    withAnimation(.spring(duration: 0.45)) { milestone = reached }
+                }
             } else {
                 misses += 1
                 message = side
