@@ -80,7 +80,7 @@ struct GuessView: View {
         }
         .sensoryFeedback(.success, trigger: correctGuesses)
         .sensoryFeedback(.error, trigger: misses)
-        .sensoryFeedback(.success, trigger: milestone?.streak)
+        .sensoryFeedback(.success, trigger: milestone?.streak) { _, new in new != nil }
         .onAppear { scores.lookUpPostalCodeIfNeeded() }
     }
 
