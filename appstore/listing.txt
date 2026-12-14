@@ -1,0 +1,30 @@
+App name (max 30):      Flip a Coin - Heads or Tails
+Subtitle (max 30):      Tap to flip. Simple as that.
+Category:               Entertainment (secondary: Utilities)
+Price:                  Free (Tier 0)
+Age rating:             answer "None"/"No" to every question -> 4+
+
+Promotional text (optional):
+Need to settle something? Tap the screen and let the coin decide.
+
+Description:
+The simplest coin flip on the App Store.
+
+Tap anywhere on the screen and a shiny gold coin spins into the air, flips over and over, and lands on heads or tails. Every flip is completely random.
+
+• One tap, one flip
+• Smooth 3D flip animation with haptic feedback
+• No ads, no accounts, no tracking
+• Works offline
+
+Perfect for settling arguments, picking who goes first, or making quick decisions.
+
+Keywords (max 100 chars, comma separated, no spaces needed):
+coin,flip,toss,heads,tails,decide,decision,random,choose,kron,mynt
+
+Support URL:            https://andersn-rgb.github.io/flip-a-coin/
+Privacy Policy URL:     https://andersn-rgb.github.io/flip-a-coin/privacy.html
+Copyright:              2026 Your Name
+
+App Privacy:            "Data Not Collected"
+Review notes:           Tap anywhere to flip the coin. No login required.
