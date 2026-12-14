@@ -29,7 +29,10 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.3), value: mode)
         .onAppear {
-            mode = AppMode(rawValue: lastMode) ?? .menu
+            // Open the last mode straight away, without the slide-in animation.
+            var noAnimation = Transaction()
+            noAnimation.disablesAnimations = true
+            withTransaction(noAnimation) { mode = AppMode(rawValue: lastMode) ?? .menu }
             scores.signIn()
         }
         .onChange(of: mode, initial: true) {
