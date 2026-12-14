@@ -1,0 +1,243 @@
+import Foundation
+import Observation
+import UIKit
+import GameKit
+import CloudKit
+import CoreLocation
+
+/// One row on the Game Over card: how this game compares with one high score list.
+struct BoardResult: Identifiable {
+    enum Scope: String {
+        case zip, country, global
+
+        var symbol: String {
+            switch self {
+            case .zip: "mappin.and.ellipse"
+            case .country: "flag.fill"
+            case .global: "globe.europe.africa.fill"
+            }
+        }
+    }
+
+    let scope: Scope
+    /// "0150", "Norway" or "Global".
+    let title: String
+    /// The best streak on the list before this game, if anyone has played.
+    let recordScore: Int?
+    let recordHolder: String?
+    /// True when this game's streak equals or beats the list's best.
+    let madeIt: Bool
+
+    var id: String { scope.rawValue }
+}
+
+/// High scores for Guess mode.
+///
+/// - The player's identity (nickname) comes from Game Center, which signs in with their Apple Account.
+/// - Global list: the Game Center leaderboard `best_streak`.
+/// - Country and zip code lists: one `Streak` record per player in the CloudKit public database,
+///   because Game Center can only rank globally and among friends.
+@MainActor
+@Observable
+final class HighScoreService {
+    static let leaderboardID = "best_streak"
+    private static let bestKey = "bestStreak"
+
+    private(set) var isSignedIn = false
+    private(set) var personalBest = UserDefaults.standard.integer(forKey: HighScoreService.bestKey)
+    /// Two-letter country code from the iPhone's region setting, such as "NO".
+    private(set) var countryCode = Locale.current.region?.identifier
+    /// Postal code and the country it belongs to, found once from the player's location.
+    private(set) var postalCode: String?
+    private(set) var postalCountry: String?
+
+    @ObservationIgnored private let locator = PostalCodeLocator()
+    @ObservationIgnored private var lookedUpPostalCode = false
+
+    private var database: CKDatabase { CKContainer.default().publicCloudDatabase }
+
+    // MARK: Game Center sign-in
+
+    func signIn() {
+        GKLocalPlayer.local.authenticateHandler = { [weak self] viewController, _ in
+            Task { @MainActor in
+                if let viewController {
+                    Self.present(viewController)
+                    return
+                }
+                self?.isSignedIn = GKLocalPlayer.local.isAuthenticated
+                if GKLocalPlayer.local.isAuthenticated {
+                    self?.lookUpPostalCodeIfNeeded()
+                }
+            }
+        }
+    }
+
+    private static func present(_ viewController: UIViewController) {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        var presenter = scene?.keyWindow?.rootViewController
+        while let next = presenter?.presentedViewController { presenter = next }
+        presenter?.present(viewController, animated: true)
+    }
+
+    // MARK: Location
+
+    /// Asks once for the player's location and keeps only the postal code. Only used for the zip code list,
+    /// so it is skipped for players who are not signed in to Game Center.
+    func lookUpPostalCodeIfNeeded() {
+        guard isSignedIn, !lookedUpPostalCode else { return }
+        lookedUpPostalCode = true
+        Task {
+            guard let place = await locator.lookUp() else { return }
+            postalCode = place.postalCode
+            postalCountry = place.isoCountryCode
+        }
+    }
+
+    // MARK: Finishing a game
+
+    /// Saves the streak and returns how it compares with each list. Returns an empty array if
+    /// nothing could be loaded (no network, lists not set up yet).
+    func finishGame(streak: Int) async -> [BoardResult] {
+        let previousBest = personalBest
+        if streak > personalBest {
+            personalBest = streak
+            UserDefaults.standard.set(streak, forKey: Self.bestKey)
+        }
+        guard isSignedIn else { return [] }
+
+        // Load each list's current best before saving, so "New high score" means this game beat it.
+        async let global = globalResult(streak: streak)
+        async let country = countryResult(streak: streak)
+        async let zip = zipResult(streak: streak)
+        let results = [await zip, await country, await global].compactMap { $0 }
+
+        if streak > previousBest {
+            await saveCloudBest(streak)
+        }
+        return results
+    }
+
+    private func globalResult(streak: Int) async -> BoardResult? {
+        do {
+            guard let board = try await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first else {
+                return nil
+            }
+            let (_, entries, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
+                                                              range: NSRange(location: 1, length: 1))
+            let best = entries.first
+            if streak > 0 {
+                try await GKLeaderboard.submitScore(streak, context: 0, player: GKLocalPlayer.local,
+                                                    leaderboardIDs: [Self.leaderboardID])
+            }
+            return BoardResult(scope: .global, title: "Global",
+                               recordScore: best?.score, recordHolder: best?.player.displayName,
+                               madeIt: streak > 0 && streak >= (best?.score ?? 0))
+        } catch {
+            return nil
+        }
+    }
+
+    private func countryResult(streak: Int) async -> BoardResult? {
+        guard let countryCode else { return nil }
+        let name = Locale.current.localizedString(forRegionCode: countryCode) ?? countryCode
+        let predicate = NSPredicate(format: "country == %@", countryCode)
+        return await cloudResult(scope: .country, title: name, predicate: predicate, streak: streak)
+    }
+
+    private func zipResult(streak: Int) async -> BoardResult? {
+        guard let key = zipKey, let postalCode else { return nil }
+        let predicate = NSPredicate(format: "zip == %@", key)
+        return await cloudResult(scope: .zip, title: postalCode, predicate: predicate, streak: streak)
+    }
+
+    /// Postal codes repeat between countries, so the zip list is keyed by both, such as "NO-0150".
+    private var zipKey: String? {
+        guard let postalCode, let postalCountry else { return nil }
+        return "\(postalCountry)-\(postalCode)"
+    }
+
+    private func cloudResult(scope: BoardResult.Scope, title: String,
+                             predicate: NSPredicate, streak: Int) async -> BoardResult? {
+        let query = CKQuery(recordType: "Streak", predicate: predicate)
+        query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
+        do {
+            let (matches, _) = try await database.records(matching: query, resultsLimit: 1)
+            let best = try matches.first?.1.get()
+            let bestScore = best?["score"] as? Int
+            return BoardResult(scope: scope, title: title,
+                               recordScore: bestScore, recordHolder: best?["nickname"] as? String,
+                               madeIt: streak > 0 && streak >= (bestScore ?? 0))
+        } catch {
+            return nil
+        }
+    }
+
+    /// Keeps one record per player with their best streak, nickname, country and zip code.
+    private func saveCloudBest(_ streak: Int) async {
+        let player = GKLocalPlayer.local
+        let recordID = CKRecord.ID(recordName: "player-\(player.teamPlayerID)")
+        let record = CKRecord(recordType: "Streak", recordID: recordID)
+        record["nickname"] = player.displayName
+        record["score"] = streak
+        if let countryCode { record["country"] = countryCode }
+        if let zipKey { record["zip"] = zipKey }
+        _ = try? await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+    }
+}
+
+/// Finds the postal code for the player's current position. Only the postal code and country are kept.
+@MainActor
+final class PostalCodeLocator: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var authorizationContinuation: CheckedContinuation<Void, Never>?
+    private var locationContinuation: CheckedContinuation<CLLocation?, Never>?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyKilometer
+    }
+
+    func lookUp() async -> CLPlacemark? {
+        if manager.authorizationStatus == .notDetermined {
+            await withCheckedContinuation { continuation in
+                authorizationContinuation = continuation
+                manager.requestWhenInUseAuthorization()
+            }
+        }
+        let status = manager.authorizationStatus
+        guard status == .authorizedWhenInUse || status == .authorizedAlways else { return nil }
+
+        let location: CLLocation? = await withCheckedContinuation { continuation in
+            locationContinuation = continuation
+            manager.requestLocation()
+        }
+        guard let location else { return nil }
+        return try? await CLGeocoder().reverseGeocodeLocation(location).first
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in
+            guard self.manager.authorizationStatus != .notDetermined else { return }
+            self.authorizationContinuation?.resume()
+            self.authorizationContinuation = nil
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let location = locations.last
+        Task { @MainActor in self.finish(location) }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor in self.finish(nil) }
+    }
+
+    private func finish(_ location: CLLocation?) {
+        locationContinuation?.resume(returning: location)
+        locationContinuation = nil
+    }
+}
