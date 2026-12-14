@@ -13,8 +13,8 @@ on:
 
 jobs:
   upload:
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: macos-26-intel  # Intel runners have more free capacity than arm64
+    timeout-minutes: 45
     env:
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
