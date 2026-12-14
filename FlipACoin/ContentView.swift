@@ -1,5 +1,4 @@
 import SwiftUI
-import GameKit
 
 enum AppMode: String {
     case menu, decide, guess
@@ -11,13 +10,14 @@ struct ContentView: View {
     /// The last mode played. Later launches skip the start screen and open it directly.
     @AppStorage("lastMode") private var lastMode = AppMode.menu.rawValue
     @State private var mode: AppMode = .menu
+    @State private var showLeaderboard = false
 
     var body: some View {
         ZStack {
             AppBackground()
             switch mode {
             case .menu:
-                MenuView { mode = $0 }
+                MenuView(onSelect: { mode = $0 }, onLeaderboard: { showLeaderboard = true })
                     .transition(.opacity)
             case .decide:
                 DecideView { mode = .menu }
@@ -35,22 +35,16 @@ struct ContentView: View {
             withTransaction(noAnimation) { mode = AppMode(rawValue: lastMode) ?? .menu }
             scores.signIn()
         }
-        .onChange(of: mode, initial: true) {
+        .onChange(of: mode) {
             if mode != .menu { lastMode = mode.rawValue }
-            updateAccessPoint()
         }
-        .onChange(of: scores.isSignedIn) { updateAccessPoint() }
-    }
-
-    /// Shows the Game Center button (to browse the leaderboard) on the start screen only.
-    private func updateAccessPoint() {
-        GKAccessPoint.shared.location = .topTrailing
-        GKAccessPoint.shared.isActive = mode == .menu && scores.isSignedIn
+        .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores) }
     }
 }
 
 struct MenuView: View {
     var onSelect: (AppMode) -> Void
+    var onLeaderboard: () -> Void
 
     var body: some View {
         VStack(spacing: 16) {
@@ -69,7 +63,13 @@ struct MenuView: View {
             ModeButton(title: "Guess", subtitle: "Call it and build a streak", symbol: "questionmark.circle.fill") {
                 onSelect(.guess)
             }
-            Spacer().frame(height: 32)
+            Button(action: onLeaderboard) {
+                Label("High scores", systemImage: "trophy.fill")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(Palette.gold)
+                    .padding(.vertical, 10)
+            }
+            Spacer().frame(height: 16)
         }
         .padding(.horizontal, 24)
     }

@@ -21,6 +21,7 @@ struct GuessView: View {
     @State private var message = "Heads or tails?"
     @State private var gameOver: GameOverInfo?
     @State private var milestone: Milestone?
+    @State private var showLeaderboard = false
     @State private var correctGuesses = 0
     @State private var misses = 0
 
@@ -79,7 +80,8 @@ struct GuessView: View {
                 GameOverView(info: gameOver,
                              isSignedIn: scores.isSignedIn,
                              onRetry: retry,
-                             onMenu: onMenu)
+                             onMenu: onMenu,
+                             onLeaderboard: { showLeaderboard = true })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -87,6 +89,7 @@ struct GuessView: View {
         .sensoryFeedback(.error, trigger: misses)
         .sensoryFeedback(.success, trigger: milestone?.streak) { _, new in new != nil }
         .onAppear { scores.lookUpPostalCodeIfNeeded() }
+        .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores) }
     }
 
     private func guess(heads: Bool) {
@@ -139,6 +142,7 @@ struct GameOverView: View {
     let isSignedIn: Bool
     let onRetry: () -> Void
     let onMenu: () -> Void
+    let onLeaderboard: () -> Void
 
     var body: some View {
         ZStack {
@@ -164,6 +168,14 @@ struct GameOverView: View {
 
                 boards
                     .padding(.vertical, 4)
+
+                if isSignedIn {
+                    Button(action: onLeaderboard) {
+                        Label("See top 10", systemImage: "trophy.fill")
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundStyle(Palette.gold)
+                    }
+                }
 
                 Button(action: onRetry) {
                     Text("Retry")

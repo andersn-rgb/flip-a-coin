@@ -7,7 +7,7 @@ import CoreLocation
 
 /// One row on the Game Over card: how this game compares with one high score list.
 struct BoardResult: Identifiable {
-    enum Scope: String {
+    enum Scope: String, CaseIterable {
         case zip, country, global
 
         var symbol: String {
@@ -29,6 +29,15 @@ struct BoardResult: Identifiable {
     let madeIt: Bool
 
     var id: String { scope.rawValue }
+}
+
+/// One row in a top 10 list.
+struct LeaderboardEntry: Identifiable {
+    let id: String
+    let rank: Int
+    let name: String
+    let score: Int
+    let isMe: Bool
 }
 
 /// High scores for Guess mode.
@@ -172,6 +181,58 @@ final class HighScoreService {
                                madeIt: streak > 0 && streak >= (bestScore ?? 0))
         } catch {
             return nil
+        }
+    }
+
+    // MARK: Top 10 lists
+
+    /// Tab title for a list: the zip code, the country name, or "Global".
+    func tabTitle(for scope: BoardResult.Scope) -> String {
+        switch scope {
+        case .zip:
+            return postalCode ?? "Zip code"
+        case .country:
+            return countryCode.flatMap { Locale.current.localizedString(forRegionCode: $0) } ?? "Country"
+        case .global:
+            return "Global"
+        }
+    }
+
+    /// The 10 best streaks on a list. Throws when the list cannot be loaded.
+    func topTen(_ scope: BoardResult.Scope) async throws -> [LeaderboardEntry] {
+        switch scope {
+        case .global:
+            guard let board = try await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first else {
+                return []
+            }
+            let (_, entries, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
+                                                              range: NSRange(location: 1, length: 10))
+            let me = GKLocalPlayer.local.teamPlayerID
+            return entries.map { entry in
+                LeaderboardEntry(id: entry.player.teamPlayerID, rank: entry.rank,
+                                 name: entry.player.displayName, score: entry.score,
+                                 isMe: entry.player.teamPlayerID == me)
+            }
+        case .country:
+            guard let countryCode else { return [] }
+            return try await cloudTopTen(NSPredicate(format: "country == %@", countryCode))
+        case .zip:
+            guard let zipKey else { return [] }
+            return try await cloudTopTen(NSPredicate(format: "zip == %@", zipKey))
+        }
+    }
+
+    private func cloudTopTen(_ predicate: NSPredicate) async throws -> [LeaderboardEntry] {
+        let query = CKQuery(recordType: "Streak", predicate: predicate)
+        query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
+        let (matches, _) = try await database.records(matching: query, resultsLimit: 10)
+        let myRecordName = "player-\(GKLocalPlayer.local.teamPlayerID)"
+        let records = matches.compactMap { try? $0.1.get() }
+        return records.enumerated().map { index, record in
+            LeaderboardEntry(id: record.recordID.recordName, rank: index + 1,
+                             name: record["nickname"] as? String ?? "Player",
+                             score: record["score"] as? Int ?? 0,
+                             isMe: record.recordID.recordName == myRecordName)
         }
     }
 
