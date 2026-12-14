@@ -31,7 +31,19 @@ jobs:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
           KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
-          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          # Normalise the pasted key: drop Windows line endings and stray spaces,
+          # and rebuild the PEM wrapper if only the base64 body was pasted.
+          BODY=$(printf '%s' "$ASC_PRIVATE_KEY" | tr -d '\r' | grep -v -- '-----' | tr -d ' \n\t')
+          echo "Key check: BEGIN line present: $(printf '%s' "$ASC_PRIVATE_KEY" | grep -c 'BEGIN PRIVATE KEY'), body length: ${#BODY} (a valid key body is about 200)"
+          {
+            echo "-----BEGIN PRIVATE KEY-----"
+            printf '%s\n' "$BODY" | fold -w 64
+            echo "-----END PRIVATE KEY-----"
+          } > "$KEY_PATH"
+          if ! openssl pkey -in "$KEY_PATH" -noout 2>/dev/null; then
+            echo "::error::ASC_PRIVATE_KEY is not a valid .p8 key. Open the AuthKey_XXXX.p8 file in Notepad, copy ALL of it, and paste it into the ASC_PRIVATE_KEY secret again."
+            exit 1
+          fi
           echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
 
       - name: Archive
