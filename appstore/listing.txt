@@ -1,4 +1,4 @@
-App name (max 30):      Flip a Coin - Heads or Tails
+App name (max 30):      Flip a Coin - Guess or Decide
 Subtitle (max 30):      Tap to flip. Simple as that.
 Category:               Entertainment (secondary: Utilities)
 Price:                  Free (Tier 0)
