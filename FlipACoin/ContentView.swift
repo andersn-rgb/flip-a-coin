@@ -1,13 +1,15 @@
 import SwiftUI
 import GameKit
 
-enum AppMode {
+enum AppMode: String {
     case menu, decide, guess
 }
 
 /// Root of the app: the start screen, then Decide or Guess.
 struct ContentView: View {
     @Environment(HighScoreService.self) private var scores
+    /// The last mode played. Later launches skip the start screen and open it directly.
+    @AppStorage("lastMode") private var lastMode = AppMode.menu.rawValue
     @State private var mode: AppMode = .menu
 
     var body: some View {
@@ -26,8 +28,14 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: mode)
-        .onAppear { scores.signIn() }
-        .onChange(of: mode, initial: true) { updateAccessPoint() }
+        .onAppear {
+            mode = AppMode(rawValue: lastMode) ?? .menu
+            scores.signIn()
+        }
+        .onChange(of: mode, initial: true) {
+            if mode != .menu { lastMode = mode.rawValue }
+            updateAccessPoint()
+        }
         .onChange(of: scores.isSignedIn) { updateAccessPoint() }
     }
 
