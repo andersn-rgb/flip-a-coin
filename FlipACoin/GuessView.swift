@@ -32,10 +32,6 @@ struct GuessView: View {
                 HStack {
                     MenuButton(action: onMenu)
                     Spacer()
-                    if streak > 0 {
-                        StreakBadge(streak: streak)
-                            .transition(.scale.combined(with: .opacity))
-                    }
                 }
                 .frame(height: 48)
                 .padding(.horizontal, 12)
@@ -51,6 +47,15 @@ struct GuessView: View {
                     .animation(.easeInOut(duration: 0.2), value: coin.isFlipping)
                     .padding(.top, 48)
                     .accessibilityAddTraits(.updatesFrequently)
+                // Streak counter sits under the message, clear of the Dynamic Island.
+                ZStack {
+                    if streak > 0 {
+                        StreakBadge(streak: streak)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .frame(height: 44)
+                .padding(.top, 16)
                 Spacer()
 
                 HStack(spacing: 16) {
