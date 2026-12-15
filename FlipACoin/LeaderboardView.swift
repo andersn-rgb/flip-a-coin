@@ -1,11 +1,21 @@
 import SwiftUI
 
-/// Top 10 streaks, with one tab each for the player's zip code, country and the world.
+/// A tab in the High scores sheet: one of the top 10 lists, or Stats.
+enum HighScoreTab: Hashable {
+    case board(BoardResult.Scope)
+    case stats
+
+    static let all: [HighScoreTab] = BoardResult.Scope.allCases.map(HighScoreTab.board) + [.stats]
+}
+
+/// Top 10 streaks, with one tab each for the player's zip code, country and the world, plus flip stats.
 struct LeaderboardView: View {
     @Environment(HighScoreService.self) private var scores
+    @Environment(FlipStats.self) private var flips
     @Environment(\.dismiss) private var dismiss
-    @State private var scope: BoardResult.Scope = .zip
+    @State private var tab: HighScoreTab = .board(.zip)
     @State private var entries: [LeaderboardEntry]?
+    @State private var totals: FlipTotals?
     @State private var failed = false
 
     var body: some View {
@@ -26,9 +36,9 @@ struct LeaderboardView: View {
                     .accessibilityLabel("Close")
                 }
 
-                Picker("List", selection: $scope) {
-                    ForEach(BoardResult.Scope.allCases, id: \.self) { scope in
-                        Text(scores.tabTitle(for: scope)).tag(scope)
+                Picker("List", selection: $tab) {
+                    ForEach(HighScoreTab.all, id: \.self) { tab in
+                        Text(title(for: tab)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -39,14 +49,23 @@ struct LeaderboardView: View {
             .padding(20)
         }
         .preferredColorScheme(.dark)
-        .task(id: scope) { await load() }
+        .task(id: tab) { await load() }
+    }
+
+    private func title(for tab: HighScoreTab) -> String {
+        switch tab {
+        case .board(let scope): scores.tabTitle(for: scope)
+        case .stats: "Stats"
+        }
     }
 
     @ViewBuilder
     private var content: some View {
-        if !scores.isSignedIn {
+        if tab == .stats {
+            statsContent
+        } else if !scores.isSignedIn {
             message("Sign in to Game Center to see the high score lists.")
-        } else if scope == .zip && scores.postalCode == nil {
+        } else if tab == .board(.zip) && scores.postalCode == nil {
             message("Allow location access for Flip a Coin in Settings to see the list for your zip code.")
         } else if failed {
             message("The list could not be loaded. Check your connection and try again.")
@@ -107,12 +126,84 @@ struct LeaderboardView: View {
             .padding(.top, 40)
     }
 
+    // MARK: Stats
+
+    @ViewBuilder
+    private var statsContent: some View {
+        if failed {
+            message("The stats could not be loaded. Check your connection and try again.")
+        } else if let totals {
+            ScrollView {
+                VStack(spacing: 10) {
+                    Text("Flips by everyone")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 10) {
+                        statTile("Today", totals.today)
+                        statTile("This year", totals.thisYear)
+                        statTile("Ever", totals.ever)
+                    }
+                    Text("“Today” follows Central European Time.")
+                        .font(.system(size: 13, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !totals.topCountries.isEmpty {
+                        Text("Top countries, flips ever")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 14)
+                        ForEach(Array(totals.topCountries.enumerated()), id: \.offset) { index, country in
+                            row(LeaderboardEntry(id: country.code, rank: index + 1,
+                                                 name: countryLabel(country.code), score: country.flips,
+                                                 isMe: country.code == scores.countryCode))
+                        }
+                    }
+
+                    Text("Your flips ever: \(flips.myTotal.formatted())")
+                        .font(.system(size: 15, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .padding(.top, 14)
+                }
+            }
+        } else {
+            ProgressView()
+                .tint(.white)
+                .padding(.top, 40)
+        }
+    }
+
+    private func statTile(_ label: String, _ value: Int) -> some View {
+        VStack(spacing: 6) {
+            Text(value.formatted())
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
+                .foregroundStyle(Palette.gold)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Text(label)
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.7))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
     private func load() async {
         entries = nil
+        totals = nil
         failed = false
-        guard scores.isSignedIn else { return }
         do {
-            entries = try await scores.topTen(scope)
+            switch tab {
+            case .stats:
+                totals = try await flips.loadTotals()
+            case .board(let scope):
+                guard scores.isSignedIn else { return }
+                entries = try await scores.topTen(scope)
+            }
         } catch {
             failed = true
         }

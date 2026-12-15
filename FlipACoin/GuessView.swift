@@ -16,6 +16,7 @@ struct GuessView: View {
     var onMenu: () -> Void
 
     @Environment(HighScoreService.self) private var scores
+    @Environment(FlipStats.self) private var flips
     @State private var coin = CoinAnimator()
     @State private var streak = 0
     @State private var message = "Heads or tails?"
@@ -89,11 +90,12 @@ struct GuessView: View {
         .sensoryFeedback(.error, trigger: misses)
         .sensoryFeedback(.success, trigger: milestone?.streak) { _, new in new != nil }
         .onAppear { scores.lookUpPostalCodeIfNeeded() }
-        .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores) }
+        .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores).environment(flips) }
     }
 
     private func guess(heads: Bool) {
         coin.flip { landedHeads in
+            flips.recordFlip()
             let side = landedHeads ? "Heads" : "Tails"
             if landedHeads == heads {
                 correctGuesses += 1
