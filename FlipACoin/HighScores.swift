@@ -71,6 +71,13 @@ final class HighScoreService {
     private(set) var countryCode = Locale.current.region?.identifier
     /// Postal code and the country it belongs to, found once from the player's location.
     private(set) var postalCode: String?
+    /// Name of the place for the postal code, such as "Oslo".
+    private(set) var placeName: String?
+
+    /// The zip code with its place name, such as "0150 Oslo".
+    var zipTitle: String? {
+        postalCode.map { [$0, placeName].compactMap { $0 }.joined(separator: " ") }
+    }
     private(set) var postalCountry: String?
 
     @ObservationIgnored private let locator = PostalCodeLocator()
@@ -115,6 +122,7 @@ final class HighScoreService {
         Task {
             guard let place = await locator.lookUp() else { return }
             postalCode = place.postalCode
+            placeName = place.locality
             postalCountry = place.isoCountryCode
             // The zip code may arrive after a best streak was already saved without it.
             await syncCloudBest()
@@ -172,7 +180,13 @@ final class HighScoreService {
     private func zipResult(streak: Int) async -> BoardResult? {
         guard let key = zipKey, let postalCode else { return nil }
         let predicate = NSPredicate(format: "zip == %@", key)
-        return await cloudResult(scope: .zip, title: postalCode, predicate: predicate, streak: streak)
+        return await cloudResult(scope: .zip, title: zipTitle ?? postalCode, predicate: predicate, streak: streak)
+    }
+
+    /// "0150 Oslo" from a record's zip ("NO-0150") and place ("Oslo").
+    private static func zipDetail(_ record: CKRecord) -> String? {
+        guard let zip = record["zip"] as? String else { return nil }
+        return [postalCode(fromZipKey: zip), record["place"] as? String].compactMap { $0 }.joined(separator: " ")
     }
 
     /// "NO-0150" becomes "0150".
@@ -209,7 +223,7 @@ final class HighScoreService {
     func tabTitle(for scope: BoardResult.Scope) -> String {
         switch scope {
         case .zip:
-            return postalCode ?? "Zip code"
+            return zipTitle ?? "Zip code"
         case .country:
             return countryCode.flatMap { Locale.current.localizedString(forRegionCode: $0) } ?? "Country"
         case .global:
@@ -270,7 +284,7 @@ final class HighScoreService {
                              name: record["nickname"] as? String ?? "Player",
                              score: record["score"] as? Int ?? 0,
                              isMe: record.recordID.recordName == myRecordName,
-                             detail: showZip ? (record["zip"] as? String).map(Self.postalCode(fromZipKey:)) : nil)
+                             detail: showZip ? Self.zipDetail(record) : nil)
         }
     }
 
@@ -281,7 +295,8 @@ final class HighScoreService {
     /// best saved before the zip code was known never reached the zip code list.
     private func syncCloudBest() async {
         guard isSignedIn, personalBest > 0 else { return }
-        let signature = "\(personalBest)|\(countryCode ?? "")|\(zipKey ?? "")"
+        let withoutPlace = "\(personalBest)|\(countryCode ?? "")|\(zipKey ?? "")|"
+        let signature = withoutPlace + (placeName ?? "")
         guard UserDefaults.standard.string(forKey: Self.syncedKey) != signature else { return }
 
         let player = GKLocalPlayer.local
@@ -293,11 +308,23 @@ final class HighScoreService {
         record["score"] = max(personalBest, existing?["score"] as? Int ?? 0)
         if let countryCode { record["country"] = countryCode }
         if let zipKey { record["zip"] = zipKey }
+        if let placeName { record["place"] = placeName }
 
+        if await save(record) {
+            UserDefaults.standard.set(signature, forKey: Self.syncedKey)
+        } else if record["place"] != nil {
+            // The "place" field may not be in the live CloudKit schema yet: save without it.
+            record["place"] = nil
+            // Remember it without the place, so the place is tried again next time.
+            if await save(record) { UserDefaults.standard.set(withoutPlace, forKey: Self.syncedKey) }
+        }
+    }
+
+    private func save(_ record: CKRecord) async -> Bool {
         guard let result = try? await database.modifyRecords(saving: [record], deleting: [],
                                                              savePolicy: .changedKeys),
-              case .success? = result.saveResults[recordID] else { return }
-        UserDefaults.standard.set(signature, forKey: Self.syncedKey)
+              case .success? = result.saveResults[record.recordID] else { return false }
+        return true
     }
 }
 
