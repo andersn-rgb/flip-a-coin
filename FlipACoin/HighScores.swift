@@ -64,6 +64,8 @@ final class HighScoreService {
     static let leaderboardID = "best_streak"
     private static let bestKey = "bestStreak"
     private static let syncedKey = "cloudSyncedBest"
+    private static let bestZipKey = "bestStreakZip"
+    private static let bestPlaceKey = "bestStreakPlace"
 
     private(set) var isSignedIn = false
     private(set) var personalBest = UserDefaults.standard.integer(forKey: HighScoreService.bestKey)
@@ -75,6 +77,18 @@ final class HighScoreService {
     private(set) var placeName: String?
 
     private(set) var postalCountry: String?
+
+    /// Zip code ("NO-0150") and place name where the personal best was made. The best streak stays on
+    /// that zip code's list even after the player moves.
+    @ObservationIgnored private var bestZip = UserDefaults.standard.string(forKey: HighScoreService.bestZipKey)
+    @ObservationIgnored private var bestPlace = UserDefaults.standard.string(forKey: HighScoreService.bestPlaceKey)
+
+    private func rememberBestLocation(zip: String?, place: String?) {
+        bestZip = zip
+        bestPlace = place
+        UserDefaults.standard.set(zip, forKey: Self.bestZipKey)
+        UserDefaults.standard.set(place, forKey: Self.bestPlaceKey)
+    }
 
     @ObservationIgnored private let locator = PostalCodeLocator()
     @ObservationIgnored private var lookedUpPostalCode = false
@@ -130,16 +144,19 @@ final class HighScoreService {
     /// Saves the streak and returns how it compares with each list. Returns an empty array if
     /// nothing could be loaded (no network, lists not set up yet).
     func finishGame(streak: Int) async -> [BoardResult] {
+        let isPersonalBest = streak > personalBest
         if streak > personalBest {
             personalBest = streak
             UserDefaults.standard.set(streak, forKey: Self.bestKey)
+            // A new best belongs to the zip code it was made in.
+            rememberBestLocation(zip: zipKey, place: placeName)
         }
         guard isSignedIn else { return [] }
 
         // Load each list's current best before saving, so "New high score" means this game beat it.
         async let global = globalResult(streak: streak)
         async let country = countryResult(streak: streak)
-        async let zip = zipResult(streak: streak)
+        async let zip = zipResult(streak: streak, isPersonalBest: isPersonalBest)
         let results = [await zip, await country, await global].compactMap { $0 }
 
         await syncCloudBest()
@@ -173,17 +190,23 @@ final class HighScoreService {
         return await cloudResult(scope: .country, title: name, predicate: predicate, streak: streak)
     }
 
-    private func zipResult(streak: Int) async -> BoardResult? {
+    private func zipResult(streak: Int, isPersonalBest: Bool) async -> BoardResult? {
         guard let key = zipKey, let postalCode else { return nil }
         let predicate = NSPredicate(format: "zip == %@", key)
-        return await cloudResult(scope: .zip, title: postalCode, predicate: predicate, streak: streak)
+        guard let result = await cloudResult(scope: .zip, title: postalCode, predicate: predicate,
+                                             streak: streak) else { return nil }
+        // Each player is listed once, at the zip code of their best streak. A streak that is not a
+        // personal best does not move them to this zip code's list.
+        guard result.madeIt, !isPersonalBest else { return result }
+        return BoardResult(scope: result.scope, title: result.title, recordScore: result.recordScore,
+                           recordHolder: result.recordHolder, madeIt: false)
     }
 
     /// "0150 Oslo" from a record's zip ("NO-0150") and place ("Oslo"). For the player's own row the place
     /// found on this phone is used if the record has none yet.
     private func zipDetail(_ record: CKRecord, isMe: Bool) -> String? {
         guard let zip = record["zip"] as? String else { return nil }
-        let place = record["place"] as? String ?? (isMe ? placeName : nil)
+        let place = record["place"] as? String ?? (isMe ? bestPlace : nil)
         return [Self.postalCode(fromZipKey: zip), place].compactMap { $0 }.joined(separator: " ")
     }
 
@@ -293,20 +316,42 @@ final class HighScoreService {
     /// best saved before the zip code was known never reached the zip code list.
     private func syncCloudBest() async {
         guard isSignedIn, personalBest > 0 else { return }
-        let withoutPlace = "\(personalBest)|\(countryCode ?? "")|\(zipKey ?? "")|"
-        let signature = withoutPlace + (placeName ?? "")
+        let withoutPlace = "\(personalBest)|\(countryCode ?? "")|\(bestZip ?? zipKey ?? "")|"
+        let signature = withoutPlace + (bestPlace ?? placeName ?? "")
         guard UserDefaults.standard.string(forKey: Self.syncedKey) != signature else { return }
 
         let player = GKLocalPlayer.local
         let recordID = CKRecord.ID(recordName: "player-\(player.teamPlayerID)")
         // Start from the stored record so a lower best on this phone never overwrites a higher one.
-        let existing = try? await database.record(for: recordID)
+        let existing: CKRecord?
+        do {
+            existing = try await database.record(for: recordID)
+        } catch let error as CKError where error.code == .unknownItem {
+            existing = nil
+        } catch {
+            return  // Offline or iCloud unavailable: try again later.
+        }
         let record = existing ?? CKRecord(recordType: "Streak", recordID: recordID)
+        let storedScore = existing?["score"] as? Int ?? 0
         record["nickname"] = player.displayName
-        record["score"] = max(personalBest, existing?["score"] as? Int ?? 0)
+        record["score"] = max(personalBest, storedScore)
         if let countryCode { record["country"] = countryCode }
-        if let zipKey { record["zip"] = zipKey }
-        if let placeName { record["place"] = placeName }
+
+        // The zip code is where the best streak was made, not where the player is now. A higher best
+        // from another phone keeps its own zip code.
+        if personalBest >= storedScore {
+            if bestZip == nil {
+                // Best made before the zip code was known (or before this was remembered): keep the zip
+                // already on the record, or else use the current one, and stick with it from now on.
+                if let recordZip = existing?["zip"] as? String {
+                    rememberBestLocation(zip: recordZip, place: existing?["place"] as? String)
+                } else if let zipKey {
+                    rememberBestLocation(zip: zipKey, place: placeName)
+                }
+            }
+            if let bestZip { record["zip"] = bestZip }
+            if let bestPlace { record["place"] = bestPlace }
+        }
 
         if await save(record) {
             UserDefaults.standard.set(signature, forKey: Self.syncedKey)
