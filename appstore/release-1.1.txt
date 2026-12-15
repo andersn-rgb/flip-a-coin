@@ -1,5 +1,5 @@
 VERSION 1.1 SUBMISSION CHECKLIST
-Do this only after Apple has approved 1.0. Use the newest build (1.1 (10) or later).
+Do this only after Apple has approved 1.0. Use the newest build (1.1 (11) or later).
 
 1. App Store Connect > the app > "+" next to iOS App > version 1.1.
 2. Paste the texts below. Select the build.
