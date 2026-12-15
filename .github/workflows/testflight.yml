@@ -50,13 +50,14 @@ jobs:
           echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
 
       - name: Revoke old CI development certificates
+        timeout-minutes: 5
         # Each GitHub Mac is new, so the private key of the Apple Development certificate made by the
         # last run is gone and Xcode refuses to sign ("Revoke certificate"). Anders has no Mac, so
         # development certificates only ever come from this workflow: revoke them and let Xcode make
         # a fresh one. App Store (distribution) signing is cloud-managed and is not touched.
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyjwt cryptography
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --timeout 30 --retries 3 pyjwt cryptography
           "$RUNNER_TEMP/venv/bin/python" - <<'PY'
           import json, os, time, urllib.request
           import jwt
@@ -69,7 +70,7 @@ jobs:
 
           def call(method, url):
               request = urllib.request.Request(url, method=method, headers={"Authorization": "Bearer " + token})
-              with urllib.request.urlopen(request) as response:
+              with urllib.request.urlopen(request, timeout=30) as response:
                   body = response.read()
               return json.loads(body) if body else None
 
