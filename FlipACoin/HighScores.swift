@@ -63,6 +63,7 @@ func countryLabel(_ code: String) -> String {
 final class HighScoreService {
     static let leaderboardID = "best_streak"
     private static let bestKey = "bestStreak"
+    private static let syncedKey = "cloudSyncedBest"
 
     private(set) var isSignedIn = false
     private(set) var personalBest = UserDefaults.standard.integer(forKey: HighScoreService.bestKey)
@@ -89,6 +90,7 @@ final class HighScoreService {
                 self?.isSignedIn = GKLocalPlayer.local.isAuthenticated
                 if GKLocalPlayer.local.isAuthenticated {
                     self?.lookUpPostalCodeIfNeeded()
+                    Task { await self?.syncCloudBest() }
                 }
             }
         }
@@ -114,6 +116,8 @@ final class HighScoreService {
             guard let place = await locator.lookUp() else { return }
             postalCode = place.postalCode
             postalCountry = place.isoCountryCode
+            // The zip code may arrive after a best streak was already saved without it.
+            await syncCloudBest()
         }
     }
 
@@ -122,7 +126,6 @@ final class HighScoreService {
     /// Saves the streak and returns how it compares with each list. Returns an empty array if
     /// nothing could be loaded (no network, lists not set up yet).
     func finishGame(streak: Int) async -> [BoardResult] {
-        let previousBest = personalBest
         if streak > personalBest {
             personalBest = streak
             UserDefaults.standard.set(streak, forKey: Self.bestKey)
@@ -135,9 +138,7 @@ final class HighScoreService {
         async let zip = zipResult(streak: streak)
         let results = [await zip, await country, await global].compactMap { $0 }
 
-        if streak > previousBest {
-            await saveCloudBest(streak)
-        }
+        await syncCloudBest()
         return results
     }
 
@@ -274,15 +275,29 @@ final class HighScoreService {
     }
 
     /// Keeps one record per player with their best streak, nickname, country and zip code.
-    private func saveCloudBest(_ streak: Int) async {
+    ///
+    /// Runs after every game, at sign-in and when the zip code is found, and uploads only when something
+    /// changed since the last successful upload. Earlier versions uploaded only on a new personal best, so a
+    /// best saved before the zip code was known never reached the zip code list.
+    private func syncCloudBest() async {
+        guard isSignedIn, personalBest > 0 else { return }
+        let signature = "\(personalBest)|\(countryCode ?? "")|\(zipKey ?? "")"
+        guard UserDefaults.standard.string(forKey: Self.syncedKey) != signature else { return }
+
         let player = GKLocalPlayer.local
         let recordID = CKRecord.ID(recordName: "player-\(player.teamPlayerID)")
-        let record = CKRecord(recordType: "Streak", recordID: recordID)
+        // Start from the stored record so a lower best on this phone never overwrites a higher one.
+        let existing = try? await database.record(for: recordID)
+        let record = existing ?? CKRecord(recordType: "Streak", recordID: recordID)
         record["nickname"] = player.displayName
-        record["score"] = streak
+        record["score"] = max(personalBest, existing?["score"] as? Int ?? 0)
         if let countryCode { record["country"] = countryCode }
         if let zipKey { record["zip"] = zipKey }
-        _ = try? await database.modifyRecords(saving: [record], deleting: [], savePolicy: .allKeys)
+
+        guard let result = try? await database.modifyRecords(saving: [record], deleting: [],
+                                                             savePolicy: .changedKeys),
+              case .success? = result.saveResults[recordID] else { return }
+        UserDefaults.standard.set(signature, forKey: Self.syncedKey)
     }
 }
 
