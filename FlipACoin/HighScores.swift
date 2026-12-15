@@ -38,6 +38,18 @@ struct LeaderboardEntry: Identifiable {
     let name: String
     let score: Int
     let isMe: Bool
+    /// Where the player is from: their country on the global list, their zip code on the country list.
+    var detail: String? = nil
+}
+
+/// Turns a country code such as "NO" into a flag and name, such as "🇳🇴 Norway".
+func countryLabel(_ code: String) -> String {
+    let flag = code.uppercased().unicodeScalars
+        .compactMap { UnicodeScalar(127_397 + $0.value) }
+        .map(String.init)
+        .joined()
+    let name = Locale.current.localizedString(forRegionCode: code) ?? code
+    return "\(flag) \(name)"
 }
 
 /// High scores for Guess mode.
@@ -162,6 +174,12 @@ final class HighScoreService {
         return await cloudResult(scope: .zip, title: postalCode, predicate: predicate, streak: streak)
     }
 
+    /// "NO-0150" becomes "0150".
+    private static func postalCode(fromZipKey key: String) -> String {
+        guard let dash = key.firstIndex(of: "-") else { return key }
+        return String(key[key.index(after: dash)...])
+    }
+
     /// Postal codes repeat between countries, so the zip list is keyed by both, such as "NO-0150".
     private var zipKey: String? {
         guard let postalCode, let postalCountry else { return nil }
@@ -208,21 +226,39 @@ final class HighScoreService {
             let (_, entries, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
                                                               range: NSRange(location: 1, length: 10))
             let me = GKLocalPlayer.local.teamPlayerID
+            let playerCountries = await countries(of: entries.map { $0.player.teamPlayerID })
             return entries.map { entry in
                 LeaderboardEntry(id: entry.player.teamPlayerID, rank: entry.rank,
                                  name: entry.player.displayName, score: entry.score,
-                                 isMe: entry.player.teamPlayerID == me)
+                                 isMe: entry.player.teamPlayerID == me,
+                                 detail: playerCountries[entry.player.teamPlayerID].map(countryLabel))
             }
         case .country:
             guard let countryCode else { return [] }
-            return try await cloudTopTen(NSPredicate(format: "country == %@", countryCode))
+            return try await cloudTopTen(NSPredicate(format: "country == %@", countryCode), showZip: true)
         case .zip:
             guard let zipKey else { return [] }
-            return try await cloudTopTen(NSPredicate(format: "zip == %@", zipKey))
+            return try await cloudTopTen(NSPredicate(format: "zip == %@", zipKey), showZip: false)
         }
     }
 
-    private func cloudTopTen(_ predicate: NSPredicate) async throws -> [LeaderboardEntry] {
+    /// Country codes for Game Center players, read from their CloudKit records. Players without one are left out.
+    private func countries(of playerIDs: [String]) async -> [String: String] {
+        let ids = playerIDs.map { CKRecord.ID(recordName: "player-\($0)") }
+        guard !ids.isEmpty, let results = try? await database.records(for: ids, desiredKeys: ["country"]) else {
+            return [:]
+        }
+        var countries: [String: String] = [:]
+        for playerID in playerIDs {
+            let id = CKRecord.ID(recordName: "player-\(playerID)")
+            if let record = try? results[id]?.get(), let code = record["country"] as? String {
+                countries[playerID] = code
+            }
+        }
+        return countries
+    }
+
+    private func cloudTopTen(_ predicate: NSPredicate, showZip: Bool) async throws -> [LeaderboardEntry] {
         let query = CKQuery(recordType: "Streak", predicate: predicate)
         query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
         let (matches, _) = try await database.records(matching: query, resultsLimit: 10)
@@ -232,7 +268,8 @@ final class HighScoreService {
             LeaderboardEntry(id: record.recordID.recordName, rank: index + 1,
                              name: record["nickname"] as? String ?? "Player",
                              score: record["score"] as? Int ?? 0,
-                             isMe: record.recordID.recordName == myRecordName)
+                             isMe: record.recordID.recordName == myRecordName,
+                             detail: showZip ? (record["zip"] as? String).map(Self.postalCode(fromZipKey:)) : nil)
         }
     }
 
