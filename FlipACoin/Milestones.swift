@@ -14,15 +14,15 @@ struct Milestone: Identifiable {
     static let secretMessage = "Congratulations, you are great at guessing coin flips."
 
     static let all: [Milestone] = [
-        Milestone(streak: 10,
+        Milestone(streak: 3, // TEST BUILD ONLY: real value 10
                   title: "10 in a row!",
                   message: "The chance of that is 1 in 1,024.",
                   isSecret: false),
-        Milestone(streak: 20,
+        Milestone(streak: 4, // TEST BUILD ONLY: real value 20
                   title: "20 in a row!",
                   message: "The chance of that is 1 in 1,048,576, about one in a million.\nAlmost at the secret reveal…",
                   isSecret: false),
-        Milestone(streak: 25,
+        Milestone(streak: 5, // TEST BUILD ONLY: real value 25
                   title: "25 in a row!",
                   message: "The chance of that is 1 in 33,554,432.\n\n" + secretMessage,
                   isSecret: true),
