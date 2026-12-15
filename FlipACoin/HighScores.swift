@@ -74,10 +74,6 @@ final class HighScoreService {
     /// Name of the place for the postal code, such as "Oslo".
     private(set) var placeName: String?
 
-    /// The zip code with its place name, such as "0150 Oslo".
-    var zipTitle: String? {
-        postalCode.map { [$0, placeName].compactMap { $0 }.joined(separator: " ") }
-    }
     private(set) var postalCountry: String?
 
     @ObservationIgnored private let locator = PostalCodeLocator()
@@ -180,13 +176,15 @@ final class HighScoreService {
     private func zipResult(streak: Int) async -> BoardResult? {
         guard let key = zipKey, let postalCode else { return nil }
         let predicate = NSPredicate(format: "zip == %@", key)
-        return await cloudResult(scope: .zip, title: zipTitle ?? postalCode, predicate: predicate, streak: streak)
+        return await cloudResult(scope: .zip, title: postalCode, predicate: predicate, streak: streak)
     }
 
-    /// "0150 Oslo" from a record's zip ("NO-0150") and place ("Oslo").
-    private static func zipDetail(_ record: CKRecord) -> String? {
+    /// "0150 Oslo" from a record's zip ("NO-0150") and place ("Oslo"). For the player's own row the place
+    /// found on this phone is used if the record has none yet.
+    private func zipDetail(_ record: CKRecord, isMe: Bool) -> String? {
         guard let zip = record["zip"] as? String else { return nil }
-        return [postalCode(fromZipKey: zip), record["place"] as? String].compactMap { $0 }.joined(separator: " ")
+        let place = record["place"] as? String ?? (isMe ? placeName : nil)
+        return [Self.postalCode(fromZipKey: zip), place].compactMap { $0 }.joined(separator: " ")
     }
 
     /// "NO-0150" becomes "0150".
@@ -223,7 +221,7 @@ final class HighScoreService {
     func tabTitle(for scope: BoardResult.Scope) -> String {
         switch scope {
         case .zip:
-            return zipTitle ?? "Zip code"
+            return postalCode ?? "Zip code"
         case .country:
             return countryCode.flatMap { Locale.current.localizedString(forRegionCode: $0) } ?? "Country"
         case .global:
@@ -284,7 +282,7 @@ final class HighScoreService {
                              name: record["nickname"] as? String ?? "Player",
                              score: record["score"] as? Int ?? 0,
                              isMe: record.recordID.recordName == myRecordName,
-                             detail: showZip ? Self.zipDetail(record) : nil)
+                             detail: showZip ? zipDetail(record, isMe: record.recordID.recordName == myRecordName) : nil)
         }
     }
 
