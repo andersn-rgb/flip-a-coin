@@ -73,10 +73,18 @@ struct LeaderboardView: View {
                 .font(.system(size: 20, weight: .heavy, design: .rounded))
                 .foregroundStyle(entry.rank <= 3 ? Palette.gold : .white.opacity(0.6))
                 .frame(width: 32)
-            Text(entry.isMe ? "\(entry.name) (you)" : entry.name)
-                .font(.system(size: 18, weight: entry.isMe ? .bold : .medium, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.isMe ? "\(entry.name) (you)" : entry.name)
+                    .font(.system(size: 18, weight: entry.isMe ? .bold : .medium, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if let detail = entry.detail {
+                    Text(detail)
+                        .font(.system(size: 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+            }
             Spacer(minLength: 8)
             Text("\(entry.score)")
                 .font(.system(size: 20, weight: .heavy, design: .rounded))
