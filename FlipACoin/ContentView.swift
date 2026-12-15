@@ -7,8 +7,7 @@ enum AppMode: String {
 /// Root of the app: the start screen, then Decide or Guess.
 struct ContentView: View {
     @Environment(HighScoreService.self) private var scores
-    /// The last mode played. Later launches skip the start screen and open it directly.
-    @AppStorage("lastMode") private var lastMode = AppMode.menu.rawValue
+    /// Every fresh launch starts on the start screen. Coming back from the background keeps the current mode.
     @State private var mode: AppMode = .menu
     @State private var showLeaderboard = false
 
@@ -28,16 +27,7 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: mode)
-        .onAppear {
-            // Open the last mode straight away, without the slide-in animation.
-            var noAnimation = Transaction()
-            noAnimation.disablesAnimations = true
-            withTransaction(noAnimation) { mode = AppMode(rawValue: lastMode) ?? .menu }
-            scores.signIn()
-        }
-        .onChange(of: mode) {
-            if mode != .menu { lastMode = mode.rawValue }
-        }
+        .onAppear { scores.signIn() }
         .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores) }
     }
 }
