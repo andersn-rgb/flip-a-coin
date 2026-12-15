@@ -7,6 +7,7 @@ enum AppMode: String {
 /// Root of the app: the start screen, then Decide or Guess.
 struct ContentView: View {
     @Environment(HighScoreService.self) private var scores
+    @Environment(FlipStats.self) private var flips
     /// Every fresh launch starts on the start screen. Coming back from the background keeps the current mode.
     @State private var mode: AppMode = .menu
     @State private var showLeaderboard = false
@@ -27,8 +28,12 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: mode)
-        .onAppear { scores.signIn() }
-        .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores) }
+        .onAppear {
+            scores.signIn()
+            // Upload any flips that could not be uploaded last time.
+            Task { await flips.sync() }
+        }
+        .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores).environment(flips) }
     }
 }
 
@@ -68,4 +73,5 @@ struct MenuView: View {
 #Preview {
     ContentView()
         .environment(HighScoreService())
+        .environment(FlipStats())
 }

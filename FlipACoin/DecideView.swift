@@ -4,6 +4,8 @@ import SwiftUI
 struct DecideView: View {
     var onMenu: () -> Void
 
+    @Environment(FlipStats.self) private var flips
+
     @State private var coin = CoinAnimator()
     @State private var resultText = "Tap to flip"
     @State private var landings = 0
@@ -47,6 +49,7 @@ struct DecideView: View {
         coin.flip { landedHeads in
             resultText = landedHeads ? "Heads" : "Tails"
             landings += 1
+            flips.recordFlip()
         }
     }
 }
