@@ -339,7 +339,7 @@ final class HighScoreService {
             let banned = await BanList.shared.players()
             let allowed = loaded.filter { !banned.contains($0.player.teamPlayerID) }
             let me = GKLocalPlayer.local.teamPlayerID
-            let playerCountries = await countries(of: allowed.map { $0.player.teamPlayerID })
+            let playerCountries = await countries(of: allowed.map(\.player))
             // Players without a known country count as one "Unknown" country: only the best of them gets a
             // place on the list (or the player themselves, so they can always find their own row).
             var unknownShown = false
@@ -365,17 +365,39 @@ final class HighScoreService {
     }
 
     /// Country codes for Game Center players, read from their CloudKit records. Players without one are left out.
-    private func countries(of playerIDs: [String]) async -> [String: String] {
-        let ids = playerIDs.map { CKRecord.ID(recordName: "player-\($0)") }
-        guard !ids.isEmpty, let results = try? await database.records(for: ids, desiredKeys: ["country"]) else {
-            return [:]
-        }
+    ///
+    /// First by record name ("player-<id>"). Game Center does not always give the same player ID for other
+    /// players as their own phone sees, so players not found that way are matched by their Game Center name
+    /// among the main streak records.
+    private func countries(of players: [GKPlayer]) async -> [String: String] {
+        let playerIDs = players.map(\.teamPlayerID)
         var countries: [String: String] = [:]
-        for playerID in playerIDs {
-            let id = CKRecord.ID(recordName: "player-\(playerID)")
-            if let record = try? results[id]?.get(), let code = record["country"] as? String {
-                countries[playerID] = code
+        let ids = playerIDs.map { CKRecord.ID(recordName: "player-\($0)") }
+        if !ids.isEmpty, let results = try? await database.records(for: ids, desiredKeys: ["country"]) {
+            for playerID in playerIDs {
+                let id = CKRecord.ID(recordName: "player-\(playerID)")
+                if let record = try? results[id]?.get(), let code = record["country"] as? String {
+                    countries[playerID] = code
+                }
             }
+        }
+
+        let missing = players.filter { countries[$0.teamPlayerID] == nil }
+        guard !missing.isEmpty else { return countries }
+        let query = CKQuery(recordType: "Streak", predicate: NSPredicate(format: "score > 0"))
+        query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
+        guard let result = try? await database.records(matching: query, desiredKeys: ["nickname", "country"],
+                                                         resultsLimit: 400) else { return countries }
+        var byName: [String: String] = [:]
+        for case .success(let record) in result.matchResults.map(\.1)
+            where record.recordID.recordName.hasPrefix("player-") {
+            if let name = record["nickname"] as? String, let code = record["country"] as? String,
+               byName[name] == nil {
+                byName[name] = code
+            }
+        }
+        for player in missing {
+            if let code = byName[player.displayName] { countries[player.teamPlayerID] = code }
         }
         return countries
     }
@@ -444,10 +466,13 @@ final class HighScoreService {
         else { return ScoreCheck(scores: nil, isComplete: false, banned: banned) }
         let entries = result.1
         var scores: [String: Int] = [:]
-        for entry in entries { scores[entry.player.teamPlayerID] = entry.score }
-        if let mine = result.0 { scores[mine.player.teamPlayerID] = mine.score }
+        var byName: [String: Int] = [:]
+        for entry in entries + [result.0].compactMap({ $0 }) {
+            scores[entry.player.teamPlayerID] = entry.score
+            byName[entry.player.displayName] = max(byName[entry.player.displayName] ?? 0, entry.score)
+        }
         return ScoreCheck(scores: scores, isComplete: entries.count < 100,
-                          lowest: entries.last?.score ?? 0, banned: banned)
+                          lowest: entries.last?.score ?? 0, banned: banned, byName: byName)
     }
 
     /// The 10 players who hold the #1 streak in the most zip codes, for the Stats tab. Reads every streak record and, for each
@@ -640,13 +665,15 @@ struct ScoreCheck {
     let isComplete: Bool
     var lowest = 0
     var banned: Set<String> = []
+    /// Game Center bests by player name, for players whose Game Center ID differs from their record's.
+    var byName: [String: Int] = [:]
 
     func score(of record: CKRecord) -> Int? {
         guard let stored = record["score"] as? Int else { return nil }
         if let player = Self.player(of: record), banned.contains(player) { return nil }
         guard let scores else { return stored }
         guard let player = Self.player(of: record) else { return nil }
-        if let verified = scores[player] {
+        if let verified = scores[player] ?? (record["nickname"] as? String).flatMap({ byName[$0] }) {
             let score = min(stored, verified)
             return score > 0 ? score : nil
         }
