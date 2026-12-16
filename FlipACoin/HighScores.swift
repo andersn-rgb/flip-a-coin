@@ -337,9 +337,18 @@ final class HighScoreService {
             let (_, loaded, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
                                                              range: NSRange(location: 1, length: 25))
             let banned = await BanList.shared.players()
-            let entries = loaded.filter { !banned.contains($0.player.teamPlayerID) }.prefix(10)
+            let allowed = loaded.filter { !banned.contains($0.player.teamPlayerID) }
             let me = GKLocalPlayer.local.teamPlayerID
-            let playerCountries = await countries(of: entries.map { $0.player.teamPlayerID })
+            let playerCountries = await countries(of: allowed.map { $0.player.teamPlayerID })
+            // Players without a known country count as one "Unknown" country: only the best of them gets a
+            // place on the list (or the player themselves, so they can always find their own row).
+            var unknownShown = false
+            let entries = allowed.filter { entry in
+                let id = entry.player.teamPlayerID
+                guard playerCountries[id] == nil, id != me else { return true }
+                defer { unknownShown = true }
+                return !unknownShown
+            }.prefix(10)
             return entries.enumerated().map { index, entry in
                 LeaderboardEntry(id: entry.player.teamPlayerID, rank: index + 1,
                                  name: entry.player.displayName, score: entry.score,
