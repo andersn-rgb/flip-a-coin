@@ -372,7 +372,7 @@ final class HighScoreService {
         return entries
     }
 
-    /// The 10 players who hold the #1 streak in the most zip codes. Reads every streak record and, for each
+    /// The 10 players who hold the #1 streak in the most zip codes, for the Stats tab. Reads every streak record and, for each
     /// zip code, finds the best score; players who share the best score all count as #1 there.
     func zipLeaders() async throws -> [LeaderboardEntry] {
         let query = CKQuery(recordType: "Streak", predicate: NSPredicate(format: "score > 0"))

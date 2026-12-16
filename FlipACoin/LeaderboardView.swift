@@ -3,11 +3,9 @@ import SwiftUI
 /// A tab in the High scores sheet: one of the top 10 lists, or Stats.
 enum HighScoreTab: Hashable {
     case board(BoardResult.Scope)
-    /// Players who hold the #1 streak in the most zip codes.
-    case zipLeaders
     case stats
 
-    static let all: [HighScoreTab] = BoardResult.Scope.allCases.map(HighScoreTab.board) + [.zipLeaders, .stats]
+    static let all: [HighScoreTab] = BoardResult.Scope.allCases.map(HighScoreTab.board) + [.stats]
 }
 
 /// Top 10 streaks, with one tab each for the player's zip code, country and the world, plus flip stats.
@@ -18,6 +16,8 @@ struct LeaderboardView: View {
     @State private var tab: HighScoreTab = .board(.zip)
     @State private var entries: [LeaderboardEntry]?
     @State private var totals: FlipTotals?
+    /// Players with the #1 streak in the most zip codes, shown on the Stats tab.
+    @State private var zipLeaders: [LeaderboardEntry] = []
     @State private var failed = false
 
     var body: some View {
@@ -57,7 +57,6 @@ struct LeaderboardView: View {
     private func title(for tab: HighScoreTab) -> String {
         switch tab {
         case .board(let scope): scores.tabTitle(for: scope)
-        case .zipLeaders: "Zips"
         case .stats: "Stats"
         }
     }
@@ -78,13 +77,6 @@ struct LeaderboardView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
-                        if tab == .zipLeaders {
-                            Text("Most zip codes where the player holds the #1 streak")
-                                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.6))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.bottom, 4)
-                        }
                         ForEach(entries) { row($0) }
                     }
                 }
@@ -172,6 +164,15 @@ struct LeaderboardView: View {
                         }
                     }
 
+                    if !zipLeaders.isEmpty {
+                        Text("Most zip codes at #1")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 14)
+                        ForEach(zipLeaders) { row($0) }
+                    }
+
                     Text("Your flips ever: \(flips.myTotal.formatted())")
                         .font(.system(size: 15, weight: .medium, design: .rounded))
                         .foregroundStyle(.white.opacity(0.6))
@@ -209,13 +210,13 @@ struct LeaderboardView: View {
         do {
             switch tab {
             case .stats:
-                totals = try await flips.loadTotals()
+                async let leaders = try? await scores.zipLeaders()
+                let loaded = try await flips.loadTotals()
+                zipLeaders = await leaders ?? []
+                totals = loaded
             case .board(let scope):
                 guard scores.isSignedIn else { return }
                 entries = try await scores.topTen(scope)
-            case .zipLeaders:
-                guard scores.isSignedIn else { return }
-                entries = try await scores.zipLeaders()
             }
         } catch {
             failed = true
