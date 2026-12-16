@@ -373,7 +373,8 @@ final class HighScoreService {
     }
 
     /// Uploads the best streak for each zip code the player has played in, one record per zip code.
-    /// These records have no country, so they never show up twice on the country list.
+    /// These records have no country, so they never show up twice on the country list. Each also names its
+    /// player, ready for a future "most zip codes led" list.
     private func syncZipBests() async {
         guard isSignedIn else { return }
         var synced = UserDefaults.standard.dictionary(forKey: Self.zipSyncedKey) as? [String: Int] ?? [:]
@@ -393,8 +394,15 @@ final class HighScoreService {
             record["score"] = max(best, existing?["score"] as? Int ?? 0)
             record["zip"] = zip
             if let place = zipPlaces[zip] { record["place"] = place }
+            // Who holds the record, so a later list can count how many zip codes each player leads.
+            record["player"] = player.teamPlayerID
 
             var saved = await save(record)
+            if !saved {
+                // "player" may not be in the live CloudKit schema yet: save without it.
+                record["player"] = nil
+                saved = await save(record)
+            }
             if !saved, record["place"] != nil {
                 record["place"] = nil
                 saved = await save(record)
