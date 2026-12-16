@@ -71,6 +71,40 @@ final class FlipStats {
         return id
     }
 
+    // MARK: Sanity limits
+
+    /// The most flips one phone can plausibly make in a day. A flip takes 1.4 seconds, so even tapping
+    /// non-stop for 8 hours gives about 20,000.
+    static let maxFlipsPerDay = 20_000
+    /// Flip counting started with version 1.1 in December 2026.
+    static let countingStarted = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: timeZone,
+                                                year: 2026, month: 12, day: 1).date ?? .distantPast
+
+    /// False for a phone whose counts are impossible, for example made up by editing the app's files.
+    /// Such phones are left out of every number on the Stats tab.
+    static func isPlausible(_ record: CKRecord, now: Date = .now) -> Bool {
+        func value(_ field: String) -> Int { record[field] as? Int ?? 0 }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let daysSinceStart = (calendar.dateComponents([.day], from: countingStarted, to: now).day ?? 0) + 1
+        let dayOfYear = calendar.ordinality(of: .day, in: .year, for: now) ?? 366
+
+        let total = value("total"), year = value("year"), today = value("today")
+        let counts = [total, year, today] + sideFields.map(value)
+        guard counts.allSatisfy({ $0 >= 0 }) else { return false }
+        let isThisYear = record["yearKey"] as? String == keys(for: now).year
+        guard today <= maxFlipsPerDay,
+              !isThisYear || year <= maxFlipsPerDay * min(dayOfYear, daysSinceStart),
+              total <= maxFlipsPerDay * daysSinceStart else { return false }
+        // Today is part of this year, which is part of ever; heads and tails are part of each.
+        guard !isThisYear || today <= year,
+              year <= total,
+              value("heads") + value("tails") <= total,
+              value("yearHeads") + value("yearTails") <= year,
+              value("todayHeads") + value("todayTails") <= today else { return false }
+        return true
+    }
+
     /// "2026-12-15" and "2026" in Central European Time.
     static func keys(for date: Date = .now) -> (day: String, year: String) {
         var calendar = Calendar(identifier: .gregorian)
@@ -180,7 +214,7 @@ final class FlipStats {
         var (matches, cursor) = try await database.records(matching: query, desiredKeys: keys, resultsLimit: 400)
         var pages = 1
         while true {
-            for case .success(let record) in matches.map(\.1) {
+            for case .success(let record) in matches.map(\.1) where Self.isPlausible(record) {
                 let total = record["total"] as? Int ?? 0
                 totals.ever += total
                 func value(_ field: String) -> Int { record[field] as? Int ?? 0 }
