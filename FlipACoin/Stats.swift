@@ -196,7 +196,8 @@ final class FlipStats {
                     totals.todaySides.heads += value("todayHeads")
                     totals.todaySides.tails += value("todayTails")
                 }
-                if let country = record["country"] as? String { countries[country, default: 0] += total }
+                // Phones without a region setting count as their own "Unknown" country ("").
+                countries[record["country"] as? String ?? "", default: 0] += total
             }
             // Stop after 25 pages (10,000 phones) so the tab always opens quickly.
             guard let next = cursor, pages < 25 else { break }

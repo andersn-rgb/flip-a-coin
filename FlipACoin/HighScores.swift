@@ -3,6 +3,7 @@ import Observation
 import UIKit
 import GameKit
 import CloudKit
+import Security
 import CoreLocation
 
 /// One row on the Game Over card: how this game compares with one high score list.
@@ -42,8 +43,10 @@ struct LeaderboardEntry: Identifiable {
     var detail: String? = nil
 }
 
-/// Turns a country code such as "NO" into a flag and name, such as "🇳🇴 Norway".
+/// Turns a country code such as "NO" into a flag and name, such as "🇳🇴 Norway". An empty code means the
+/// country is not known, shown as "🏳️ Unknown".
 func countryLabel(_ code: String) -> String {
+    guard !code.isEmpty else { return "🏳️ Unknown" }
     let flag = code.uppercased().unicodeScalars
         .compactMap { UnicodeScalar(127_397 + $0.value) }
         .map(String.init)
@@ -68,7 +71,8 @@ final class HighScoreService {
     private static let bestPlaceKey = "bestStreakPlace"
 
     private(set) var isSignedIn = false
-    private(set) var personalBest = UserDefaults.standard.integer(forKey: HighScoreService.bestKey)
+    /// Kept in the Keychain, not the app's settings file, so it can't be changed by editing a backup.
+    private(set) var personalBest = SecureStore.int(HighScoreService.bestKey, migratingFromDefaults: true)
     /// Two-letter country code from the iPhone's region setting, such as "NO".
     private(set) var countryCode = Locale.current.region?.identifier
     /// Postal code and the country it belongs to, found once from the player's location.
@@ -94,7 +98,7 @@ final class HighScoreService {
     private static let zipBestsKey = "zipBests"
     private static let zipPlacesKey = "zipPlaces"
     private static let zipSyncedKey = "zipBestsSynced2"
-    @ObservationIgnored private var zipBests = UserDefaults.standard.dictionary(forKey: HighScoreService.zipBestsKey) as? [String: Int] ?? [:]
+    @ObservationIgnored private var zipBests = SecureStore.intDictionary(HighScoreService.zipBestsKey, migratingFromDefaults: true)
     @ObservationIgnored private var zipPlaces = UserDefaults.standard.dictionary(forKey: HighScoreService.zipPlacesKey) as? [String: String] ?? [:]
 
     @ObservationIgnored private let locator = PostalCodeLocator()
@@ -175,12 +179,12 @@ final class HighScoreService {
         if let zipKey, isZipBest {
             zipBests[zipKey] = streak
             if let placeName { zipPlaces[zipKey] = placeName }
-            UserDefaults.standard.set(zipBests, forKey: Self.zipBestsKey)
+            SecureStore.set(zipBests, for: Self.zipBestsKey)
             UserDefaults.standard.set(zipPlaces, forKey: Self.zipPlacesKey)
         }
         if streak > personalBest {
             personalBest = streak
-            UserDefaults.standard.set(streak, forKey: Self.bestKey)
+            SecureStore.set(streak, for: Self.bestKey)
             // A new best belongs to the zip code it was made in.
             rememberBestLocation(zip: zipKey, place: placeName)
         }
@@ -260,11 +264,15 @@ final class HighScoreService {
         let query = CKQuery(recordType: "Streak", predicate: predicate)
         query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
         do {
-            let (matches, _) = try await database.records(matching: query, resultsLimit: 1)
-            let best = try matches.first?.1.get()
-            let bestScore = best?["score"] as? Int
+            let (matches, _) = try await database.records(matching: query, resultsLimit: 10)
+            let check = await scoreCheck()
+            let best = matches.compactMap { try? $0.1.get() }
+                .compactMap { record in check.score(of: record).map { (record, $0) } }
+                .max { $0.1 < $1.1 }
+            let bestScore = best?.1
+            let holder = best?.0["nickname"] as? String
             return BoardResult(scope: scope, title: title,
-                               recordScore: bestScore, recordHolder: best?["nickname"] as? String,
+                               recordScore: bestScore, recordHolder: holder,
                                madeIt: streak > 0 && streak >= (bestScore ?? 0))
         } catch {
             return nil
@@ -300,7 +308,7 @@ final class HighScoreService {
                 LeaderboardEntry(id: entry.player.teamPlayerID, rank: entry.rank,
                                  name: entry.player.displayName, score: entry.score,
                                  isMe: entry.player.teamPlayerID == me,
-                                 detail: playerCountries[entry.player.teamPlayerID].map(countryLabel))
+                                 detail: countryLabel(playerCountries[entry.player.teamPlayerID] ?? ""))
             }
         case .country:
             guard let countryCode else { return [] }
@@ -330,13 +338,18 @@ final class HighScoreService {
     private func cloudTopTen(_ predicate: NSPredicate, showZip: Bool) async throws -> [LeaderboardEntry] {
         let query = CKQuery(recordType: "Streak", predicate: predicate)
         query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
-        let (matches, _) = try await database.records(matching: query, resultsLimit: 10)
+        let (matches, _) = try await database.records(matching: query, resultsLimit: 40)
         let myRecordName = "player-\(GKLocalPlayer.local.teamPlayerID)"
+        let check = await scoreCheck()
         let records = matches.compactMap { try? $0.1.get() }
-        return records.enumerated().map { index, record in
-            LeaderboardEntry(id: record.recordID.recordName, rank: index + 1,
+            .compactMap { record in check.score(of: record).map { (record, $0) } }
+            .sorted { $0.1 > $1.1 }
+            .prefix(10)
+        return records.enumerated().map { index, item in
+            let (record, score) = item
+            return LeaderboardEntry(id: record.recordID.recordName, rank: index + 1,
                              name: record["nickname"] as? String ?? "Player",
-                             score: record["score"] as? Int ?? 0,
+                             score: score,
                              isMe: record.recordID.recordName == myRecordName,
                              detail: showZip ? zipDetail(record, isMe: record.recordID.recordName == myRecordName) : nil)
         }
@@ -348,11 +361,15 @@ final class HighScoreService {
     private func zipTopTen(_ key: String) async throws -> [LeaderboardEntry] {
         let query = CKQuery(recordType: "Streak", predicate: NSPredicate(format: "zip == %@", key))
         query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
-        let (matches, _) = try await database.records(matching: query, resultsLimit: 40)
+        let (matches, _) = try await database.records(matching: query, resultsLimit: 60)
         let me = GKLocalPlayer.local.teamPlayerID
+        let check = await scoreCheck()
         var seen = Set<String>()
         var entries: [LeaderboardEntry] = []
-        for record in matches.compactMap({ try? $0.1.get() }) {
+        let checked = matches.compactMap { try? $0.1.get() }
+            .compactMap { record in check.score(of: record).map { (record, $0) } }
+            .sorted { $0.1 > $1.1 }
+        for (record, score) in checked {
             let name = record.recordID.recordName
             let player: String
             if name.hasPrefix("player-") {
@@ -365,11 +382,26 @@ final class HighScoreService {
             guard seen.insert(player).inserted else { continue }
             entries.append(LeaderboardEntry(id: player, rank: entries.count + 1,
                                             name: record["nickname"] as? String ?? "Player",
-                                            score: record["score"] as? Int ?? 0,
+                                            score: score,
                                             isMe: player == me))
             if entries.count == 10 { break }
         }
         return entries
+    }
+
+    /// Checks iCloud scores against Game Center, which only accepts scores sent by the app after a real game.
+    /// Loads the global top 100 once per list.
+    private func scoreCheck() async -> ScoreCheck {
+        guard let board = try? await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first,
+              let result = try? await board.loadEntries(for: .global, timeScope: .allTime,
+                                                        range: NSRange(location: 1, length: 100))
+        else { return ScoreCheck(scores: nil, isComplete: false) }
+        let entries = result.1
+        var scores: [String: Int] = [:]
+        for entry in entries { scores[entry.player.teamPlayerID] = entry.score }
+        if let mine = result.0 { scores[mine.player.teamPlayerID] = mine.score }
+        return ScoreCheck(scores: scores, isComplete: entries.count < 100,
+                          lowest: entries.last?.score ?? 0)
     }
 
     /// The 10 players who hold the #1 streak in the most zip codes, for the Stats tab. Reads every streak record and, for each
@@ -379,12 +411,13 @@ final class HighScoreService {
         let keys = ["nickname", "score", "zip", "player"]
         var best: [String: (score: Int, players: Set<String>)] = [:]
         var names: [String: String] = [:]
+        let check = await scoreCheck()
 
         var (matches, cursor) = try await database.records(matching: query, desiredKeys: keys, resultsLimit: 400)
         var pages = 1
         while true {
             for case .success(let record) in matches.map(\.1) {
-                guard let zip = record["zip"] as? String, let score = record["score"] as? Int,
+                guard let zip = record["zip"] as? String, let score = check.score(of: record), score > 0,
                       let player = Self.playerID(of: record, zip: zip) else { continue }
                 if let nickname = record["nickname"] as? String { names[player] = nickname }
                 let current = best[zip]
@@ -547,6 +580,99 @@ final class HighScoreService {
                                                              savePolicy: .changedKeys),
               case .success? = result.saveResults[record.recordID] else { return false }
         return true
+    }
+}
+
+/// Decides which score to show for an iCloud record, using the players' Game Center bests.
+///
+/// - A player found in Game Center is shown with at most their Game Center best.
+/// - A player not found is hidden when Game Center's list is complete (fewer than 100 players), or when their
+///   score is high enough that they should have been in the top 100. Otherwise they can't be checked and are shown.
+/// - If Game Center can't be reached, scores are shown as they are.
+struct ScoreCheck {
+    let scores: [String: Int]?
+    let isComplete: Bool
+    var lowest = 0
+
+    func score(of record: CKRecord) -> Int? {
+        guard let stored = record["score"] as? Int else { return nil }
+        guard let scores else { return stored }
+        guard let player = Self.player(of: record) else { return nil }
+        if let verified = scores[player] {
+            let score = min(stored, verified)
+            return score > 0 ? score : nil
+        }
+        if isComplete || stored > lowest { return nil }
+        return stored
+    }
+
+    /// The Game Center player a streak record belongs to.
+    static func player(of record: CKRecord) -> String? {
+        if let player = record["player"] as? String { return player }
+        let name = record.recordID.recordName
+        if name.hasPrefix("player-") { return String(name.dropFirst("player-".count)) }
+        if let zip = record["zip"] as? String, name.hasPrefix("zip-\(zip)-") {
+            return String(name.dropFirst("zip-\(zip)-".count))
+        }
+        return nil
+    }
+}
+
+/// Small values kept in the Keychain instead of the app's settings file, which can be edited in a backup.
+enum SecureStore {
+    private static let service = "flipacoin.scores"
+
+    static func data(_ key: String) -> Data? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: key,
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    static func setData(_ data: Data, for key: String) {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: key]
+        let update: [String: Any] = [kSecValueData as String: data,
+                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        if SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecItemNotFound {
+            SecItemAdd(query.merging(update) { $1 } as CFDictionary, nil)
+        }
+    }
+
+    static func set(_ value: Int, for key: String) {
+        setData(Data(String(value).utf8), for: key)
+    }
+
+    static func set(_ value: [String: Int], for key: String) {
+        if let data = try? JSONEncoder().encode(value) { setData(data, for: key) }
+    }
+
+    /// Reads a number. The first time, a number from older builds is moved over from the settings file.
+    static func int(_ key: String, migratingFromDefaults: Bool) -> Int {
+        if let data = data(key), let value = Int(String(decoding: data, as: UTF8.self)) { return value }
+        let old = UserDefaults.standard.integer(forKey: key)
+        if migratingFromDefaults {
+            set(old, for: key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        return old
+    }
+
+    static func intDictionary(_ key: String, migratingFromDefaults: Bool) -> [String: Int] {
+        if let data = data(key), let value = try? JSONDecoder().decode([String: Int].self, from: data) {
+            return value
+        }
+        let old = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+        if migratingFromDefaults {
+            set(old, for: key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        return old
     }
 }
 

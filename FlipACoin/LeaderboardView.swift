@@ -234,28 +234,44 @@ struct SidesBar: View {
     var body: some View {
         let share = sides.headsShare
         let headsPercent = share.map { Int(($0 * 100).rounded()) }
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             GeometryReader { proxy in
+                let headsWidth = proxy.size.width * (share ?? 0.5)
                 HStack(spacing: 0) {
-                    Rectangle().fill(Palette.gold)
-                        .frame(width: proxy.size.width * (share ?? 0.5))
-                    Rectangle().fill(Color(white: 0.75))
+                    segment(headsPercent, width: headsWidth, color: Palette.gold)
+                    segment(headsPercent.map { 100 - $0 }, width: proxy.size.width - headsWidth,
+                            color: Color(white: 0.78))
                 }
                 .opacity(share == nil ? 0.25 : 1)
             }
-            .frame(height: 6)
+            .frame(height: 18)
             .clipShape(Capsule())
             HStack {
-                Text(headsPercent.map { "H \($0)%" } ?? "H –")
+                Text("Heads")
                 Spacer(minLength: 2)
-                Text(headsPercent.map { "T \(100 - $0)%" } ?? "T –")
+                Text("Tails")
             }
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(0.6))
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.5))
             .lineLimit(1)
-            .minimumScaleFactor(0.7)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(headsPercent.map { "Heads \($0) percent, tails \(100 - $0) percent" } ?? "No heads or tails counted yet")
+    }
+
+    /// One side of the bar, with its percentage written on it when there is room.
+    private func segment(_ percent: Int?, width: CGFloat, color: Color) -> some View {
+        ZStack {
+            Rectangle().fill(color)
+            if let percent, width >= 26 {
+                Text("\(percent)%")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 2)
+            }
+        }
+        .frame(width: max(width, 0))
     }
 }
