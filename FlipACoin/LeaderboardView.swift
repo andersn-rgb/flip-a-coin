@@ -142,9 +142,9 @@ struct LeaderboardView: View {
                         .foregroundStyle(.white.opacity(0.6))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 10) {
-                        statTile("Today", totals.today)
-                        statTile("This year", totals.thisYear)
-                        statTile("Ever", totals.ever)
+                        statTile("Today", totals.today, totals.todaySides)
+                        statTile("This year", totals.thisYear, totals.yearSides)
+                        statTile("Ever", totals.ever, totals.everSides)
                     }
                     Text("“Today” follows Central European Time.")
                         .font(.system(size: 13, design: .rounded))
@@ -186,7 +186,7 @@ struct LeaderboardView: View {
         }
     }
 
-    private func statTile(_ label: String, _ value: Int) -> some View {
+    private func statTile(_ label: String, _ value: Int, _ sides: FlipTotals.Sides) -> some View {
         VStack(spacing: 6) {
             Text(value.formatted())
                 .font(.system(size: 26, weight: .heavy, design: .rounded))
@@ -196,6 +196,9 @@ struct LeaderboardView: View {
             Text(label)
                 .font(.system(size: 14, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.7))
+            SidesBar(sides: sides)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 16)
@@ -221,5 +224,38 @@ struct LeaderboardView: View {
         } catch {
             failed = true
         }
+    }
+}
+
+/// A small bar split into heads (gold) and tails (silver), with the percentages under it.
+struct SidesBar: View {
+    let sides: FlipTotals.Sides
+
+    var body: some View {
+        let share = sides.headsShare
+        let headsPercent = share.map { Int(($0 * 100).rounded()) }
+        VStack(spacing: 4) {
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    Rectangle().fill(Palette.gold)
+                        .frame(width: proxy.size.width * (share ?? 0.5))
+                    Rectangle().fill(Color(white: 0.75))
+                }
+                .opacity(share == nil ? 0.25 : 1)
+            }
+            .frame(height: 6)
+            .clipShape(Capsule())
+            HStack {
+                Text(headsPercent.map { "H \($0)%" } ?? "H –")
+                Spacer(minLength: 2)
+                Text(headsPercent.map { "T \(100 - $0)%" } ?? "T –")
+            }
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.6))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(headsPercent.map { "Heads \($0) percent, tails \(100 - $0) percent" } ?? "No heads or tails counted yet")
     }
 }

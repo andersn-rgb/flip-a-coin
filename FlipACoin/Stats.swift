@@ -4,9 +4,21 @@ import CloudKit
 
 /// Flip totals for everyone who plays, shown on the Stats tab.
 struct FlipTotals {
+    /// How many flips landed heads and tails. Counted from version 1.1 (19), so it can be fewer than the total.
+    struct Sides {
+        var heads = 0
+        var tails = 0
+        var total: Int { heads + tails }
+        /// Share of heads, 0...1, or nil before any flip was counted.
+        var headsShare: Double? { total > 0 ? Double(heads) / Double(total) : nil }
+    }
+
     var today = 0
     var thisYear = 0
     var ever = 0
+    var todaySides = Sides()
+    var yearSides = Sides()
+    var everSides = Sides()
     /// Countries with the most flips ever, most first.
     var topCountries: [(code: String, flips: Int)] = []
 }
@@ -31,7 +43,14 @@ final class FlipStats {
         static let day = "flipsDay"
         static let dayKey = "flipsDayKey"
         static let synced = "flipsSynced"
+        static let heads = "headsTotal", tails = "tailsTotal"
+        static let yearHeads = "headsYear", yearTails = "tailsYear"
+        static let dayHeads = "headsDay", dayTails = "tailsDay"
     }
+
+    /// The six heads and tails fields, in the order of `Key` above and of the CloudKit fields.
+    private static let sideKeys = [Key.heads, Key.tails, Key.yearHeads, Key.yearTails, Key.dayHeads, Key.dayTails]
+    private static let sideFields = ["heads", "tails", "yearHeads", "yearTails", "todayHeads", "todayTails"]
 
     private let defaults = UserDefaults.standard
     /// This phone's flips ever.
@@ -69,10 +88,27 @@ final class FlipStats {
         return (defaults.integer(forKey: Key.total), year, now.year, day, now.day)
     }
 
+    /// This phone's heads and tails counts (ever, this year, today), with today and this year reset when
+    /// the day or year has changed. Call before `recordFlip` stores the new day and year.
+    private func localSides() -> [Int] {
+        let now = Self.keys()
+        let sameYear = defaults.string(forKey: Key.yearKey) == now.year
+        let sameDay = defaults.string(forKey: Key.dayKey) == now.day
+        return Self.sideKeys.enumerated().map { index, key in
+            if index >= 4 && !sameDay { return 0 }
+            if index >= 2 && index < 4 && !sameYear { return 0 }
+            return defaults.integer(forKey: key)
+        }
+    }
+
     // MARK: Counting
 
     /// Call once for every flip.
-    func recordFlip() {
+    func recordFlip(heads: Bool) {
+        var sides = localSides()
+        for index in stride(from: heads ? 0 : 1, to: 6, by: 2) { sides[index] += 1 }
+        for (key, value) in zip(Self.sideKeys, sides) { defaults.set(value, forKey: key) }
+
         let counts = localCounts()
         defaults.set(counts.total + 1, forKey: Key.total)
         defaults.set(counts.year + 1, forKey: Key.year)
@@ -94,8 +130,10 @@ final class FlipStats {
     /// without one the counts stay on the phone and are uploaded later.
     func sync() async {
         let counts = localCounts()
+        let sides = localSides()
         let country = Locale.current.region?.identifier ?? ""
-        let signature = "\(counts.total)|\(counts.year)|\(counts.yearKey)|\(counts.day)|\(counts.dayKey)|\(country)"
+        let signature = "\(counts.total)|\(counts.year)|\(counts.yearKey)|\(counts.day)|\(counts.dayKey)|\(country)|"
+            + sides.map(String.init).joined(separator: ",")
         guard counts.total > 0, defaults.string(forKey: Key.synced) != signature else { return }
 
         let id = CKRecord.ID(recordName: "flips-\(deviceID)")
@@ -106,12 +144,24 @@ final class FlipStats {
         record["today"] = counts.day
         record["day"] = counts.dayKey
         if !country.isEmpty { record["country"] = country }
+        for (field, value) in zip(Self.sideFields, sides) { record[field] = value }
 
         // The record holds this phone's full counts, so it can simply replace what is stored.
+        if await save(record) {
+            defaults.set(signature, forKey: Key.synced)
+        } else {
+            // The heads and tails fields may not be in the live CloudKit schema yet: save without them,
+            // and keep the signature unchanged so they are sent again next time.
+            for field in Self.sideFields { record[field] = nil }
+            _ = await save(record)
+        }
+    }
+
+    private func save(_ record: CKRecord) async -> Bool {
         guard let result = try? await database.modifyRecords(saving: [record], deleting: [],
                                                              savePolicy: .allKeys),
-              case .success? = result.saveResults[id] else { return }
-        defaults.set(signature, forKey: Key.synced)
+              case .success? = result.saveResults[record.recordID] else { return false }
+        return true
     }
 
     // MARK: Totals for everyone
@@ -126,15 +176,26 @@ final class FlipStats {
         var countries: [String: Int] = [:]
 
         let query = CKQuery(recordType: Self.recordType, predicate: NSPredicate(format: "total > 0"))
-        let keys = ["total", "year", "yearKey", "today", "day", "country"]
+        let keys = ["total", "year", "yearKey", "today", "day", "country"] + Self.sideFields
         var (matches, cursor) = try await database.records(matching: query, desiredKeys: keys, resultsLimit: 400)
         var pages = 1
         while true {
             for case .success(let record) in matches.map(\.1) {
                 let total = record["total"] as? Int ?? 0
                 totals.ever += total
-                if record["yearKey"] as? String == now.year { totals.thisYear += record["year"] as? Int ?? 0 }
-                if record["day"] as? String == now.day { totals.today += record["today"] as? Int ?? 0 }
+                func value(_ field: String) -> Int { record[field] as? Int ?? 0 }
+                totals.everSides.heads += value("heads")
+                totals.everSides.tails += value("tails")
+                if record["yearKey"] as? String == now.year {
+                    totals.thisYear += value("year")
+                    totals.yearSides.heads += value("yearHeads")
+                    totals.yearSides.tails += value("yearTails")
+                }
+                if record["day"] as? String == now.day {
+                    totals.today += value("today")
+                    totals.todaySides.heads += value("todayHeads")
+                    totals.todaySides.tails += value("todayTails")
+                }
                 if let country = record["country"] as? String { countries[country, default: 0] += total }
             }
             // Stop after 25 pages (10,000 phones) so the tab always opens quickly.
