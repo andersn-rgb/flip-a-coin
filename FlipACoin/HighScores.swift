@@ -372,6 +372,61 @@ final class HighScoreService {
         return entries
     }
 
+    /// The 10 players who hold the #1 streak in the most zip codes, for the Stats tab. Reads every streak record and, for each
+    /// zip code, finds the best score; players who share the best score all count as #1 there.
+    func zipLeaders() async throws -> [LeaderboardEntry] {
+        let query = CKQuery(recordType: "Streak", predicate: NSPredicate(format: "score > 0"))
+        let keys = ["nickname", "score", "zip", "player"]
+        var best: [String: (score: Int, players: Set<String>)] = [:]
+        var names: [String: String] = [:]
+
+        var (matches, cursor) = try await database.records(matching: query, desiredKeys: keys, resultsLimit: 400)
+        var pages = 1
+        while true {
+            for case .success(let record) in matches.map(\.1) {
+                guard let zip = record["zip"] as? String, let score = record["score"] as? Int,
+                      let player = Self.playerID(of: record, zip: zip) else { continue }
+                if let nickname = record["nickname"] as? String { names[player] = nickname }
+                let current = best[zip]
+                if current == nil || score > current!.score {
+                    best[zip] = (score, [player])
+                } else if score == current!.score {
+                    best[zip]!.players.insert(player)
+                }
+            }
+            // Stop after 25 pages (10,000 records) so the tab always opens quickly.
+            guard let next = cursor, pages < 25 else { break }
+            (matches, cursor) = try await database.records(continuingMatchFrom: next, desiredKeys: keys,
+                                                           resultsLimit: 400)
+            pages += 1
+        }
+
+        var counts: [String: Int] = [:]
+        for (_, holders) in best {
+            for player in holders.players { counts[player, default: 0] += 1 }
+        }
+        let me = GKLocalPlayer.local.teamPlayerID
+        let ranked = counts
+            .sorted { $0.value != $1.value ? $0.value > $1.value
+                                           : (names[$0.key] ?? "") < (names[$1.key] ?? "") }
+            .prefix(10)
+        return ranked.enumerated().map { index, item in
+            LeaderboardEntry(id: item.key, rank: index + 1, name: names[item.key] ?? "Player",
+                             score: item.value, isMe: item.key == me,
+                             detail: item.value == 1 ? "1 zip code" : "\(item.value) zip codes")
+        }
+    }
+
+    /// The Game Center player a streak record belongs to: the "player" field, or else from the record's name,
+    /// "player-<player>" for a player's main record and "zip-<zip>-<player>" for a zip code record.
+    private static func playerID(of record: CKRecord, zip: String) -> String? {
+        if let player = record["player"] as? String { return player }
+        let name = record.recordID.recordName
+        if name.hasPrefix("player-") { return String(name.dropFirst("player-".count)) }
+        if name.hasPrefix("zip-\(zip)-") { return String(name.dropFirst("zip-\(zip)-".count)) }
+        return nil
+    }
+
     /// Uploads the best streak for each zip code the player has played in, one record per zip code.
     /// These records have no country, so they never show up twice on the country list. Each also names its
     /// player, ready for a future "most zip codes led" list.

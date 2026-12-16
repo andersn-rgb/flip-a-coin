@@ -16,6 +16,8 @@ struct LeaderboardView: View {
     @State private var tab: HighScoreTab = .board(.zip)
     @State private var entries: [LeaderboardEntry]?
     @State private var totals: FlipTotals?
+    /// Players with the #1 streak in the most zip codes, shown on the Stats tab.
+    @State private var zipLeaders: [LeaderboardEntry] = []
     @State private var failed = false
 
     var body: some View {
@@ -162,6 +164,15 @@ struct LeaderboardView: View {
                         }
                     }
 
+                    if !zipLeaders.isEmpty {
+                        Text("Most zip codes at #1")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 14)
+                        ForEach(zipLeaders) { row($0) }
+                    }
+
                     Text("Your flips ever: \(flips.myTotal.formatted())")
                         .font(.system(size: 15, weight: .medium, design: .rounded))
                         .foregroundStyle(.white.opacity(0.6))
@@ -199,7 +210,10 @@ struct LeaderboardView: View {
         do {
             switch tab {
             case .stats:
-                totals = try await flips.loadTotals()
+                async let leaders = try? await scores.zipLeaders()
+                let loaded = try await flips.loadTotals()
+                zipLeaders = await leaders ?? []
+                totals = loaded
             case .board(let scope):
                 guard scores.isSignedIn else { return }
                 entries = try await scores.topTen(scope)
