@@ -95,7 +95,7 @@ struct GuessView: View {
 
     private func guess(heads: Bool) {
         coin.flip { landedHeads in
-            flips.recordFlip()
+            flips.recordFlip(heads: landedHeads)
             let side = landedHeads ? "Heads" : "Tails"
             if landedHeads == heads {
                 correctGuesses += 1

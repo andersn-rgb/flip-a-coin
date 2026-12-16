@@ -49,7 +49,7 @@ struct DecideView: View {
         coin.flip { landedHeads in
             resultText = landedHeads ? "Heads" : "Tails"
             landings += 1
-            flips.recordFlip()
+            flips.recordFlip(heads: landedHeads)
         }
     }
 }
