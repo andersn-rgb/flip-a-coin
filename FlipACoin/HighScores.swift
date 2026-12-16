@@ -63,7 +63,7 @@ func countryLabel(_ code: String) -> String {
 final class HighScoreService {
     static let leaderboardID = "best_streak"
     private static let bestKey = "bestStreak"
-    private static let syncedKey = "cloudSyncedBest"
+    private static let syncedKey = "cloudSyncedBest2"  // "2": re-checks every record once against Game Center
     private static let bestZipKey = "bestStreakZip"
     private static let bestPlaceKey = "bestStreakPlace"
 
@@ -93,7 +93,7 @@ final class HighScoreService {
     /// Best streak per zip code ("NO-0150"), and what has been uploaded for each.
     private static let zipBestsKey = "zipBests"
     private static let zipPlacesKey = "zipPlaces"
-    private static let zipSyncedKey = "zipBestsSynced"
+    private static let zipSyncedKey = "zipBestsSynced2"
     @ObservationIgnored private var zipBests = UserDefaults.standard.dictionary(forKey: HighScoreService.zipBestsKey) as? [String: Int] ?? [:]
     @ObservationIgnored private var zipPlaces = UserDefaults.standard.dictionary(forKey: HighScoreService.zipPlacesKey) as? [String: String] ?? [:]
 
@@ -427,14 +427,27 @@ final class HighScoreService {
         return nil
     }
 
+    /// The player's best streak as Game Center has it. Game Center only takes scores the app submits at the
+    /// end of a real game, so unlike the numbers saved on the phone it can't be edited by hand. Every score
+    /// sent to the iCloud lists is capped at this. Nil when Game Center can't be reached.
+    private func verifiedBest() async -> Int? {
+        guard let board = try? await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first,
+              let result = try? await board.loadEntries(for: [GKLocalPlayer.local], timeScope: .allTime)
+        else { return nil }
+        return result.0?.score ?? 0
+    }
+
     /// Uploads the best streak for each zip code the player has played in, one record per zip code.
     /// These records have no country, so they never show up twice on the country list. Each also names its
     /// player, ready for a future "most zip codes led" list.
     private func syncZipBests() async {
         guard isSignedIn else { return }
         var synced = UserDefaults.standard.dictionary(forKey: Self.zipSyncedKey) as? [String: Int] ?? [:]
+        guard zipBests.contains(where: { $0.value > (synced[$0.key] ?? 0) }),
+              let verified = await verifiedBest() else { return }
         let player = GKLocalPlayer.local
-        for (zip, best) in zipBests where best > (synced[zip] ?? 0) {
+        for (zip, localBest) in zipBests where localBest > (synced[zip] ?? 0) {
+            let best = min(localBest, verified)
             let recordID = CKRecord.ID(recordName: "zip-\(zip)-\(player.teamPlayerID)")
             let existing: CKRecord?
             do {
@@ -446,7 +459,8 @@ final class HighScoreService {
             }
             let record = existing ?? CKRecord(recordType: "Streak", recordID: recordID)
             record["nickname"] = player.displayName
-            record["score"] = max(best, existing?["score"] as? Int ?? 0)
+            // Also lowers a stored score that is higher than Game Center allows.
+            record["score"] = min(max(best, existing?["score"] as? Int ?? 0), verified)
             record["zip"] = zip
             if let place = zipPlaces[zip] { record["place"] = place }
             // Who holds the record, so a later list can count how many zip codes each player leads.
@@ -463,6 +477,7 @@ final class HighScoreService {
                 saved = await save(record)
             }
             guard saved else { return }
+            // A capped score is tried again next time, in case Game Center was a few seconds behind.
             synced[zip] = best
             UserDefaults.standard.set(synced, forKey: Self.zipSyncedKey)
         }
@@ -477,7 +492,9 @@ final class HighScoreService {
         guard isSignedIn, personalBest > 0 else { return }
         let withoutPlace = "\(personalBest)|\(countryCode ?? "")|\(bestZip ?? zipKey ?? "")|"
         let signature = withoutPlace + (bestPlace ?? placeName ?? "")
-        guard UserDefaults.standard.string(forKey: Self.syncedKey) != signature else { return }
+        guard UserDefaults.standard.string(forKey: Self.syncedKey) != signature,
+              let verified = await verifiedBest() else { return }
+        let bestToSave = min(personalBest, verified)
 
         let player = GKLocalPlayer.local
         let recordID = CKRecord.ID(recordName: "player-\(player.teamPlayerID)")
@@ -493,12 +510,13 @@ final class HighScoreService {
         let record = existing ?? CKRecord(recordType: "Streak", recordID: recordID)
         let storedScore = existing?["score"] as? Int ?? 0
         record["nickname"] = player.displayName
-        record["score"] = max(personalBest, storedScore)
+        // Never above Game Center's best, which also lowers a stored score that was raised by hand.
+        record["score"] = min(max(bestToSave, storedScore), verified)
         if let countryCode { record["country"] = countryCode }
 
         // The zip code is where the best streak was made, not where the player is now. A higher best
         // from another phone keeps its own zip code.
-        if personalBest >= storedScore {
+        if bestToSave >= storedScore {
             if bestZip == nil {
                 // Best made before the zip code was known (or before this was remembered): keep the zip
                 // already on the record, or else use the current one, and stick with it from now on.
@@ -512,13 +530,15 @@ final class HighScoreService {
             if let bestPlace { record["place"] = bestPlace }
         }
 
+        // A capped score is tried again next time, in case Game Center was a few seconds behind.
+        let done = bestToSave == personalBest
         if await save(record) {
-            UserDefaults.standard.set(signature, forKey: Self.syncedKey)
+            if done { UserDefaults.standard.set(signature, forKey: Self.syncedKey) }
         } else if record["place"] != nil {
             // The "place" field may not be in the live CloudKit schema yet: save without it.
             record["place"] = nil
             // Remember it without the place, so the place is tried again next time.
-            if await save(record) { UserDefaults.standard.set(withoutPlace, forKey: Self.syncedKey) }
+            if await save(record), done { UserDefaults.standard.set(withoutPlace, forKey: Self.syncedKey) }
         }
     }
 
