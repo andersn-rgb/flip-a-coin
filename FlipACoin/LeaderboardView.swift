@@ -3,9 +3,11 @@ import SwiftUI
 /// A tab in the High scores sheet: one of the top 10 lists, or Stats.
 enum HighScoreTab: Hashable {
     case board(BoardResult.Scope)
+    /// Players who hold the #1 streak in the most zip codes.
+    case zipLeaders
     case stats
 
-    static let all: [HighScoreTab] = BoardResult.Scope.allCases.map(HighScoreTab.board) + [.stats]
+    static let all: [HighScoreTab] = BoardResult.Scope.allCases.map(HighScoreTab.board) + [.zipLeaders, .stats]
 }
 
 /// Top 10 streaks, with one tab each for the player's zip code, country and the world, plus flip stats.
@@ -55,6 +57,7 @@ struct LeaderboardView: View {
     private func title(for tab: HighScoreTab) -> String {
         switch tab {
         case .board(let scope): scores.tabTitle(for: scope)
+        case .zipLeaders: "Zips"
         case .stats: "Stats"
         }
     }
@@ -75,6 +78,13 @@ struct LeaderboardView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
+                        if tab == .zipLeaders {
+                            Text("Most zip codes where the player holds the #1 streak")
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.6))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 4)
+                        }
                         ForEach(entries) { row($0) }
                     }
                 }
@@ -203,6 +213,9 @@ struct LeaderboardView: View {
             case .board(let scope):
                 guard scores.isSignedIn else { return }
                 entries = try await scores.topTen(scope)
+            case .zipLeaders:
+                guard scores.isSignedIn else { return }
+                entries = try await scores.zipLeaders()
             }
         } catch {
             failed = true
