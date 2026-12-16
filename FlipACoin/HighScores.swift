@@ -90,8 +90,16 @@ final class HighScoreService {
         UserDefaults.standard.set(place, forKey: Self.bestPlaceKey)
     }
 
+    /// Best streak per zip code ("NO-0150"), and what has been uploaded for each.
+    private static let zipBestsKey = "zipBests"
+    private static let zipPlacesKey = "zipPlaces"
+    private static let zipSyncedKey = "zipBestsSynced"
+    @ObservationIgnored private var zipBests = UserDefaults.standard.dictionary(forKey: HighScoreService.zipBestsKey) as? [String: Int] ?? [:]
+    @ObservationIgnored private var zipPlaces = UserDefaults.standard.dictionary(forKey: HighScoreService.zipPlacesKey) as? [String: String] ?? [:]
+
     @ObservationIgnored private let locator = PostalCodeLocator()
-    @ObservationIgnored private var lookedUpPostalCode = false
+    @ObservationIgnored private var lastLookUp: Date?
+    @ObservationIgnored private var lookUpTask: Task<Void, Never>?
 
     private var database: CKDatabase { CKContainer.default().publicCloudDatabase }
 
@@ -107,7 +115,10 @@ final class HighScoreService {
                 self?.isSignedIn = GKLocalPlayer.local.isAuthenticated
                 if GKLocalPlayer.local.isAuthenticated {
                     self?.lookUpPostalCodeIfNeeded()
-                    Task { await self?.syncCloudBest() }
+                    Task {
+                        await self?.syncCloudBest()
+                        await self?.syncZipBests()
+                    }
                 }
             }
         }
@@ -124,19 +135,31 @@ final class HighScoreService {
 
     // MARK: Location
 
-    /// Asks once for the player's location and keeps only the postal code. Only used for the zip code list,
-    /// so it is skipped for players who are not signed in to Game Center.
+    /// Finds the player's postal code from their location, at most once a minute. Only the postal code is
+    /// kept. Only used for the zip code lists, so it is skipped for players not signed in to Game Center.
     func lookUpPostalCodeIfNeeded() {
-        guard isSignedIn, !lookedUpPostalCode else { return }
-        lookedUpPostalCode = true
-        Task {
-            guard let place = await locator.lookUp() else { return }
-            postalCode = place.postalCode
-            placeName = place.locality
-            postalCountry = place.isoCountryCode
-            // The zip code may arrive after a best streak was already saved without it.
-            await syncCloudBest()
+        Task { await refreshPostalCode(maxAge: 60) }
+    }
+
+    /// Looks the postal code up again if the last look-up is older than `maxAge` seconds, so a player who
+    /// travels gets the zip code they are in now.
+    private func refreshPostalCode(maxAge: TimeInterval) async {
+        guard isSignedIn else { return }
+        if let lookUpTask { return await lookUpTask.value }
+        if let lastLookUp, Date.now.timeIntervalSince(lastLookUp) < maxAge { return }
+        let task = Task {
+            if let place = await locator.lookUp(), let code = place.postalCode {
+                postalCode = code
+                placeName = place.locality
+                postalCountry = place.isoCountryCode
+                lastLookUp = .now
+            }
         }
+        lookUpTask = task
+        await task.value
+        lookUpTask = nil
+        // The zip code may arrive after a best streak was already saved without it.
+        await syncCloudBest()
     }
 
     // MARK: Finishing a game
@@ -144,7 +167,17 @@ final class HighScoreService {
     /// Saves the streak and returns how it compares with each list. Returns an empty array if
     /// nothing could be loaded (no network, lists not set up yet).
     func finishGame(streak: Int) async -> [BoardResult] {
-        let isPersonalBest = streak > personalBest
+        // Make sure the zip code is where the player is now, in case they have moved.
+        await refreshPostalCode(maxAge: 30)
+
+        let previousZipBest = zipKey.flatMap { zipBests[$0] } ?? 0
+        let isZipBest = zipKey != nil && streak > previousZipBest
+        if let zipKey, isZipBest {
+            zipBests[zipKey] = streak
+            if let placeName { zipPlaces[zipKey] = placeName }
+            UserDefaults.standard.set(zipBests, forKey: Self.zipBestsKey)
+            UserDefaults.standard.set(zipPlaces, forKey: Self.zipPlacesKey)
+        }
         if streak > personalBest {
             personalBest = streak
             UserDefaults.standard.set(streak, forKey: Self.bestKey)
@@ -156,10 +189,11 @@ final class HighScoreService {
         // Load each list's current best before saving, so "New high score" means this game beat it.
         async let global = globalResult(streak: streak)
         async let country = countryResult(streak: streak)
-        async let zip = zipResult(streak: streak, isPersonalBest: isPersonalBest)
+        async let zip = zipResult(streak: streak, isZipBest: isZipBest)
         let results = [await zip, await country, await global].compactMap { $0 }
 
         await syncCloudBest()
+        await syncZipBests()
         return results
     }
 
@@ -190,14 +224,13 @@ final class HighScoreService {
         return await cloudResult(scope: .country, title: name, predicate: predicate, streak: streak)
     }
 
-    private func zipResult(streak: Int, isPersonalBest: Bool) async -> BoardResult? {
+    private func zipResult(streak: Int, isZipBest: Bool) async -> BoardResult? {
         guard let key = zipKey, let postalCode else { return nil }
         let predicate = NSPredicate(format: "zip == %@", key)
         guard let result = await cloudResult(scope: .zip, title: postalCode, predicate: predicate,
                                              streak: streak) else { return nil }
-        // Each player is listed once, at the zip code of their best streak. A streak that is not a
-        // personal best does not move them to this zip code's list.
-        guard result.madeIt, !isPersonalBest else { return result }
+        // Only a new best for this zip code is saved to its list.
+        guard result.madeIt, !isZipBest else { return result }
         return BoardResult(scope: result.scope, title: result.title, recordScore: result.recordScore,
                            recordHolder: result.recordHolder, madeIt: false)
     }
@@ -274,7 +307,7 @@ final class HighScoreService {
             return try await cloudTopTen(NSPredicate(format: "country == %@", countryCode), showZip: true)
         case .zip:
             guard let zipKey else { return [] }
-            return try await cloudTopTen(NSPredicate(format: "zip == %@", zipKey), showZip: false)
+            return try await zipTopTen(zipKey)
         }
     }
 
@@ -306,6 +339,77 @@ final class HighScoreService {
                              score: record["score"] as? Int ?? 0,
                              isMe: record.recordID.recordName == myRecordName,
                              detail: showZip ? zipDetail(record, isMe: record.recordID.recordName == myRecordName) : nil)
+        }
+    }
+
+    /// Top 10 for one zip code. A player can be on many zip code lists: their best for each zip code is a
+    /// separate record named "zip-<zip>-<player>". Older builds only kept the main "player-<player>" record,
+    /// which also carries a zip code, so both are read and each player is shown once, with their best.
+    private func zipTopTen(_ key: String) async throws -> [LeaderboardEntry] {
+        let query = CKQuery(recordType: "Streak", predicate: NSPredicate(format: "zip == %@", key))
+        query.sortDescriptors = [NSSortDescriptor(key: "score", ascending: false)]
+        let (matches, _) = try await database.records(matching: query, resultsLimit: 40)
+        let me = GKLocalPlayer.local.teamPlayerID
+        var seen = Set<String>()
+        var entries: [LeaderboardEntry] = []
+        for record in matches.compactMap({ try? $0.1.get() }) {
+            let name = record.recordID.recordName
+            let player: String
+            if name.hasPrefix("player-") {
+                player = String(name.dropFirst("player-".count))
+            } else if name.hasPrefix("zip-\(key)-") {
+                player = String(name.dropFirst("zip-\(key)-".count))
+            } else {
+                player = name
+            }
+            guard seen.insert(player).inserted else { continue }
+            entries.append(LeaderboardEntry(id: player, rank: entries.count + 1,
+                                            name: record["nickname"] as? String ?? "Player",
+                                            score: record["score"] as? Int ?? 0,
+                                            isMe: player == me))
+            if entries.count == 10 { break }
+        }
+        return entries
+    }
+
+    /// Uploads the best streak for each zip code the player has played in, one record per zip code.
+    /// These records have no country, so they never show up twice on the country list. Each also names its
+    /// player, ready for a future "most zip codes led" list.
+    private func syncZipBests() async {
+        guard isSignedIn else { return }
+        var synced = UserDefaults.standard.dictionary(forKey: Self.zipSyncedKey) as? [String: Int] ?? [:]
+        let player = GKLocalPlayer.local
+        for (zip, best) in zipBests where best > (synced[zip] ?? 0) {
+            let recordID = CKRecord.ID(recordName: "zip-\(zip)-\(player.teamPlayerID)")
+            let existing: CKRecord?
+            do {
+                existing = try await database.record(for: recordID)
+            } catch let error as CKError where error.code == .unknownItem {
+                existing = nil
+            } catch {
+                return  // Offline or iCloud unavailable: try again later.
+            }
+            let record = existing ?? CKRecord(recordType: "Streak", recordID: recordID)
+            record["nickname"] = player.displayName
+            record["score"] = max(best, existing?["score"] as? Int ?? 0)
+            record["zip"] = zip
+            if let place = zipPlaces[zip] { record["place"] = place }
+            // Who holds the record, so a later list can count how many zip codes each player leads.
+            record["player"] = player.teamPlayerID
+
+            var saved = await save(record)
+            if !saved {
+                // "player" may not be in the live CloudKit schema yet: save without it.
+                record["player"] = nil
+                saved = await save(record)
+            }
+            if !saved, record["place"] != nil {
+                record["place"] = nil
+                saved = await save(record)
+            }
+            guard saved else { return }
+            synced[zip] = best
+            UserDefaults.standard.set(synced, forKey: Self.zipSyncedKey)
         }
     }
 
