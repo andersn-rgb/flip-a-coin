@@ -153,6 +153,7 @@ final class HighScoreService {
         if let lastLookUp, Date.now.timeIntervalSince(lastLookUp) < maxAge { return }
         let task = Task {
             if let place = await locator.lookUp(), let code = place.postalCode {
+                if let location = place.location { checkTravel(to: location) }
                 postalCode = code
                 placeName = place.locality
                 postalCountry = place.isoCountryCode
@@ -166,6 +167,37 @@ final class HighScoreService {
         await syncCloudBest()
     }
 
+    // MARK: Impossible travel
+
+    /// Faster than a passenger plane, in km per hour.
+    private static let maxSpeed = 1_000.0
+    private static let lastPlaceKey = "lastPlace"        // "latitude,longitude,time"
+    private static let trustedAfterKey = "zipTrustedAfter"
+
+    private var zipStreaksAllowed: Bool {
+        Date.now.timeIntervalSince1970 >= Double(SecureStore.int(Self.trustedAfterKey, migratingFromDefaults: false))
+    }
+
+    /// Compares the new position with the last one. A jump that no car or plane could make in the time
+    /// between them pauses zip code streaks until the trip would have been possible.
+    private func checkTravel(to location: CLLocation) {
+        let now = Date.now
+        defer {
+            let value = "\(location.coordinate.latitude),\(location.coordinate.longitude),\(now.timeIntervalSince1970)"
+            SecureStore.setData(Data(value.utf8), for: Self.lastPlaceKey)
+        }
+        guard let data = SecureStore.data(Self.lastPlaceKey) else { return }
+        let parts = String(decoding: data, as: UTF8.self).split(separator: ",").compactMap { Double($0) }
+        guard parts.count == 3 else { return }
+        let previous = CLLocation(latitude: parts[0], longitude: parts[1])
+        let km = location.distance(from: previous) / 1_000
+        let hours = max(now.timeIntervalSince1970 - parts[2], 0) / 3_600
+        // Small jumps are normal GPS noise.
+        guard km > 100, km / max(hours, 0.0001) > Self.maxSpeed else { return }
+        let possibleAt = parts[2] + km / Self.maxSpeed * 3_600
+        SecureStore.set(Int(possibleAt.rounded(.up)), for: Self.trustedAfterKey)
+    }
+
     // MARK: Finishing a game
 
     /// Saves the streak and returns how it compares with each list. Returns an empty array if
@@ -175,7 +207,9 @@ final class HighScoreService {
         await refreshPostalCode(maxAge: 30)
 
         let previousZipBest = zipKey.flatMap { zipBests[$0] } ?? 0
-        let isZipBest = zipKey != nil && streak > previousZipBest
+        // After an impossible jump in location (a faked GPS position), zip code streaks are not saved
+        // until enough time has passed for the trip to be possible.
+        let isZipBest = zipKey != nil && streak > previousZipBest && zipStreaksAllowed
         if let zipKey, isZipBest {
             zipBests[zipKey] = streak
             if let placeName { zipPlaces[zipKey] = placeName }
@@ -300,12 +334,14 @@ final class HighScoreService {
             guard let board = try await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first else {
                 return []
             }
-            let (_, entries, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
-                                                              range: NSRange(location: 1, length: 10))
+            let (_, loaded, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
+                                                             range: NSRange(location: 1, length: 25))
+            let banned = await BanList.shared.players()
+            let entries = loaded.filter { !banned.contains($0.player.teamPlayerID) }.prefix(10)
             let me = GKLocalPlayer.local.teamPlayerID
             let playerCountries = await countries(of: entries.map { $0.player.teamPlayerID })
-            return entries.map { entry in
-                LeaderboardEntry(id: entry.player.teamPlayerID, rank: entry.rank,
+            return entries.enumerated().map { index, entry in
+                LeaderboardEntry(id: entry.player.teamPlayerID, rank: index + 1,
                                  name: entry.player.displayName, score: entry.score,
                                  isMe: entry.player.teamPlayerID == me,
                                  detail: countryLabel(playerCountries[entry.player.teamPlayerID] ?? ""))
@@ -392,16 +428,17 @@ final class HighScoreService {
     /// Checks iCloud scores against Game Center, which only accepts scores sent by the app after a real game.
     /// Loads the global top 100 once per list.
     private func scoreCheck() async -> ScoreCheck {
+        let banned = await BanList.shared.players()
         guard let board = try? await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first,
               let result = try? await board.loadEntries(for: .global, timeScope: .allTime,
                                                         range: NSRange(location: 1, length: 100))
-        else { return ScoreCheck(scores: nil, isComplete: false) }
+        else { return ScoreCheck(scores: nil, isComplete: false, banned: banned) }
         let entries = result.1
         var scores: [String: Int] = [:]
         for entry in entries { scores[entry.player.teamPlayerID] = entry.score }
         if let mine = result.0 { scores[mine.player.teamPlayerID] = mine.score }
         return ScoreCheck(scores: scores, isComplete: entries.count < 100,
-                          lowest: entries.last?.score ?? 0)
+                          lowest: entries.last?.score ?? 0, banned: banned)
     }
 
     /// The 10 players who hold the #1 streak in the most zip codes, for the Stats tab. Reads every streak record and, for each
@@ -593,9 +630,11 @@ struct ScoreCheck {
     let scores: [String: Int]?
     let isComplete: Bool
     var lowest = 0
+    var banned: Set<String> = []
 
     func score(of record: CKRecord) -> Int? {
         guard let stored = record["score"] as? Int else { return nil }
+        if let player = Self.player(of: record), banned.contains(player) { return nil }
         guard let scores else { return stored }
         guard let player = Self.player(of: record) else { return nil }
         if let verified = scores[player] {
@@ -615,6 +654,25 @@ struct ScoreCheck {
             return String(name.dropFirst("zip-\(zip)-".count))
         }
         return nil
+    }
+}
+
+/// Players Anders has banned. He adds a `Banned` record in CloudKit Console with the player's Game Center
+/// ID in its `player` field; players can read these records but not create or change them.
+actor BanList {
+    static let shared = BanList()
+    private var cached: Set<String> = []
+    private var loadedAt: Date?
+
+    /// The banned player IDs, loaded at most every 5 minutes. Empty if the list can't be loaded.
+    func players() async -> Set<String> {
+        if let loadedAt, Date.now.timeIntervalSince(loadedAt) < 300 { return cached }
+        let query = CKQuery(recordType: "Banned", predicate: NSPredicate(value: true))
+        guard let result = try? await CKContainer.default().publicCloudDatabase
+            .records(matching: query, desiredKeys: ["player"], resultsLimit: 400) else { return cached }
+        cached = Set(result.matchResults.compactMap { try? $0.1.get()["player"] as? String })
+        loadedAt = .now
+        return cached
     }
 }
 

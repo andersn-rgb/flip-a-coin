@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import CloudKit
+import GameKit
 
 /// Flip totals for everyone who plays, shown on the Stats tab.
 struct FlipTotals {
@@ -71,6 +72,40 @@ final class FlipStats {
         return id
     }
 
+    // MARK: Sanity limits
+
+    /// The most flips one phone can plausibly make in a day. A flip takes 1.4 seconds, so even tapping
+    /// non-stop for 8 hours gives about 20,000.
+    static let maxFlipsPerDay = 20_000
+    /// Flip counting started with version 1.1 in December 2026.
+    static let countingStarted = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: timeZone,
+                                                year: 2026, month: 12, day: 1).date ?? .distantPast
+
+    /// False for a phone whose counts are impossible, for example made up by editing the app's files.
+    /// Such phones are left out of every number on the Stats tab.
+    static func isPlausible(_ record: CKRecord, now: Date = .now) -> Bool {
+        func value(_ field: String) -> Int { record[field] as? Int ?? 0 }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let daysSinceStart = (calendar.dateComponents([.day], from: countingStarted, to: now).day ?? 0) + 1
+        let dayOfYear = calendar.ordinality(of: .day, in: .year, for: now) ?? 366
+
+        let total = value("total"), year = value("year"), today = value("today")
+        let counts = [total, year, today] + sideFields.map(value)
+        guard counts.allSatisfy({ $0 >= 0 }) else { return false }
+        let isThisYear = record["yearKey"] as? String == keys(for: now).year
+        guard today <= maxFlipsPerDay,
+              !isThisYear || year <= maxFlipsPerDay * min(dayOfYear, daysSinceStart),
+              total <= maxFlipsPerDay * daysSinceStart else { return false }
+        // Today is part of this year, which is part of ever; heads and tails are part of each.
+        guard !isThisYear || today <= year,
+              year <= total,
+              value("heads") + value("tails") <= total,
+              value("yearHeads") + value("yearTails") <= year,
+              value("todayHeads") + value("todayTails") <= today else { return false }
+        return true
+    }
+
     /// "2026-12-15" and "2026" in Central European Time.
     static func keys(for date: Date = .now) -> (day: String, year: String) {
         var calendar = Calendar(identifier: .gregorian)
@@ -103,8 +138,12 @@ final class FlipStats {
 
     // MARK: Counting
 
-    /// Call once for every flip.
+    @ObservationIgnored private var lastFlip: Date?
+
+    /// Call once for every flip. Flips faster than the coin animation allows are ignored.
     func recordFlip(heads: Bool) {
+        if let lastFlip, Date.now.timeIntervalSince(lastFlip) < 1.2 { return }
+        lastFlip = .now
         var sides = localSides()
         for index in stride(from: heads ? 0 : 1, to: 6, by: 2) { sides[index] += 1 }
         for (key, value) in zip(Self.sideKeys, sides) { defaults.set(value, forKey: key) }
@@ -145,9 +184,17 @@ final class FlipStats {
         record["day"] = counts.dayKey
         if !country.isEmpty { record["country"] = country }
         for (field, value) in zip(Self.sideFields, sides) { record[field] = value }
+        // The Game Center player, so a banned player's flips can be left out.
+        if GKLocalPlayer.local.isAuthenticated { record["player"] = GKLocalPlayer.local.teamPlayerID }
 
         // The record holds this phone's full counts, so it can simply replace what is stored.
-        if await save(record) {
+        var saved = await save(record)
+        if !saved, record["player"] != nil {
+            // "player" may not be in the live CloudKit schema yet: save without it.
+            record["player"] = nil
+            saved = await save(record)
+        }
+        if saved {
             defaults.set(signature, forKey: Key.synced)
         } else {
             // The heads and tails fields may not be in the live CloudKit schema yet: save without them,
@@ -176,11 +223,13 @@ final class FlipStats {
         var countries: [String: Int] = [:]
 
         let query = CKQuery(recordType: Self.recordType, predicate: NSPredicate(format: "total > 0"))
-        let keys = ["total", "year", "yearKey", "today", "day", "country"] + Self.sideFields
+        let keys = ["total", "year", "yearKey", "today", "day", "country", "player"] + Self.sideFields
+        let banned = await BanList.shared.players()
         var (matches, cursor) = try await database.records(matching: query, desiredKeys: keys, resultsLimit: 400)
         var pages = 1
         while true {
-            for case .success(let record) in matches.map(\.1) {
+            for case .success(let record) in matches.map(\.1) where Self.isPlausible(record)
+                && !banned.contains(record["player"] as? String ?? "") {
                 let total = record["total"] as? Int ?? 0
                 totals.ever += total
                 func value(_ field: String) -> Int { record[field] as? Int ?? 0 }
