@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import CloudKit
+import GameKit
 
 /// Flip totals for everyone who plays, shown on the Stats tab.
 struct FlipTotals {
@@ -137,8 +138,12 @@ final class FlipStats {
 
     // MARK: Counting
 
-    /// Call once for every flip.
+    @ObservationIgnored private var lastFlip: Date?
+
+    /// Call once for every flip. Flips faster than the coin animation allows are ignored.
     func recordFlip(heads: Bool) {
+        if let lastFlip, Date.now.timeIntervalSince(lastFlip) < 1.2 { return }
+        lastFlip = .now
         var sides = localSides()
         for index in stride(from: heads ? 0 : 1, to: 6, by: 2) { sides[index] += 1 }
         for (key, value) in zip(Self.sideKeys, sides) { defaults.set(value, forKey: key) }
@@ -179,9 +184,17 @@ final class FlipStats {
         record["day"] = counts.dayKey
         if !country.isEmpty { record["country"] = country }
         for (field, value) in zip(Self.sideFields, sides) { record[field] = value }
+        // The Game Center player, so a banned player's flips can be left out.
+        if GKLocalPlayer.local.isAuthenticated { record["player"] = GKLocalPlayer.local.teamPlayerID }
 
         // The record holds this phone's full counts, so it can simply replace what is stored.
-        if await save(record) {
+        var saved = await save(record)
+        if !saved, record["player"] != nil {
+            // "player" may not be in the live CloudKit schema yet: save without it.
+            record["player"] = nil
+            saved = await save(record)
+        }
+        if saved {
             defaults.set(signature, forKey: Key.synced)
         } else {
             // The heads and tails fields may not be in the live CloudKit schema yet: save without them,
@@ -210,11 +223,13 @@ final class FlipStats {
         var countries: [String: Int] = [:]
 
         let query = CKQuery(recordType: Self.recordType, predicate: NSPredicate(format: "total > 0"))
-        let keys = ["total", "year", "yearKey", "today", "day", "country"] + Self.sideFields
+        let keys = ["total", "year", "yearKey", "today", "day", "country", "player"] + Self.sideFields
+        let banned = await BanList.shared.players()
         var (matches, cursor) = try await database.records(matching: query, desiredKeys: keys, resultsLimit: 400)
         var pages = 1
         while true {
-            for case .success(let record) in matches.map(\.1) where Self.isPlausible(record) {
+            for case .success(let record) in matches.map(\.1) where Self.isPlausible(record)
+                && !banned.contains(record["player"] as? String ?? "") {
                 let total = record["total"] as? Int ?? 0
                 totals.ever += total
                 func value(_ field: String) -> Int { record[field] as? Int ?? 0 }
