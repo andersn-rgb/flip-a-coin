@@ -334,21 +334,24 @@ final class HighScoreService {
             guard let board = try await GKLeaderboard.loadLeaderboards(IDs: [Self.leaderboardID]).first else {
                 return []
             }
-            let (_, loaded, _) = try await board.loadEntries(for: .global, timeScope: .allTime,
-                                                             range: NSRange(location: 1, length: 25))
+            // Read the whole leaderboard, 100 players at a time (at most 2,000 players so it stays quick).
+            var loaded: [GKLeaderboard.Entry] = []
+            while loaded.count < 2_000 {
+                let (_, page, total) = try await board.loadEntries(
+                    for: .global, timeScope: .allTime, range: NSRange(location: loaded.count + 1, length: 100))
+                loaded += page
+                if page.count < 100 || loaded.count >= total { break }
+            }
             let banned = await BanList.shared.players()
             let allowed = loaded.filter { !banned.contains($0.player.teamPlayerID) }
             let me = GKLocalPlayer.local.teamPlayerID
             let playerCountries = await countries(of: allowed.map(\.player))
-            // Players without a known country count as one "Unknown" country: only the best of them gets a
-            // place on the list (or the player themselves, so they can always find their own row).
-            var unknownShown = false
+            // One row per country: the best player from each country that has played, with players
+            // without a known country counted as one "Unknown" country. The list is already best first.
+            var seen = Set<String>()
             let entries = allowed.filter { entry in
-                let id = entry.player.teamPlayerID
-                guard playerCountries[id] == nil, id != me else { return true }
-                defer { unknownShown = true }
-                return !unknownShown
-            }.prefix(10)
+                seen.insert(playerCountries[entry.player.teamPlayerID] ?? "").inserted
+            }
             return entries.enumerated().map { index, entry in
                 LeaderboardEntry(id: entry.player.teamPlayerID, rank: index + 1,
                                  name: entry.player.displayName, score: entry.score,
@@ -372,9 +375,12 @@ final class HighScoreService {
     private func countries(of players: [GKPlayer]) async -> [String: String] {
         let playerIDs = players.map(\.teamPlayerID)
         var countries: [String: String] = [:]
-        let ids = playerIDs.map { CKRecord.ID(recordName: "player-\($0)") }
-        if !ids.isEmpty, let results = try? await database.records(for: ids, desiredKeys: ["country"]) {
-            for playerID in playerIDs {
+        // CloudKit takes up to 400 records per request.
+        for start in stride(from: 0, to: playerIDs.count, by: 200) {
+            let chunk = Array(playerIDs[start..<min(start + 200, playerIDs.count)])
+            let ids = chunk.map { CKRecord.ID(recordName: "player-\($0)") }
+            guard let results = try? await database.records(for: ids, desiredKeys: ["country"]) else { continue }
+            for playerID in chunk {
                 let id = CKRecord.ID(recordName: "player-\(playerID)")
                 if let record = try? results[id]?.get(), let code = record["country"] as? String {
                     countries[playerID] = code
