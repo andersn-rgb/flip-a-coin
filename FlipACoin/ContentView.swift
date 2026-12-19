@@ -8,6 +8,7 @@ enum AppMode: String {
 struct ContentView: View {
     @Environment(HighScoreService.self) private var scores
     @Environment(FlipStats.self) private var flips
+    @Environment(AdManager.self) private var ads
     /// Every fresh launch starts on the start screen. Coming back from the background keeps the current mode.
     @State private var mode: AppMode = .menu
     @State private var showLeaderboard = false
@@ -17,7 +18,8 @@ struct ContentView: View {
             AppBackground()
             switch mode {
             case .menu:
-                MenuView(onSelect: { mode = $0 }, onLeaderboard: { showLeaderboard = true })
+                MenuView(onSelect: { mode = $0 }, onLeaderboard: { showLeaderboard = true },
+                         onPrivacy: ads.privacyOptionsRequired ? { ads.showPrivacyOptions() } : nil)
                     .transition(.opacity)
             case .decide:
                 DecideView { mode = .menu }
@@ -32,6 +34,8 @@ struct ContentView: View {
             scores.signIn()
             // Upload any flips that could not be uploaded last time.
             Task { await flips.sync() }
+            // Consent form and tracking question (first launch), then load the first ad.
+            Task { await ads.start() }
         }
         .sheet(isPresented: $showLeaderboard) { LeaderboardView().environment(scores).environment(flips) }
     }
@@ -40,6 +44,8 @@ struct ContentView: View {
 struct MenuView: View {
     var onSelect: (AppMode) -> Void
     var onLeaderboard: () -> Void
+    /// Shown only where the law requires a way to change ad consent (EEA, UK).
+    var onPrivacy: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -64,6 +70,11 @@ struct MenuView: View {
                     .foregroundStyle(Palette.gold)
                     .padding(.vertical, 10)
             }
+            if let onPrivacy {
+                Button("Privacy choices", action: onPrivacy)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
             Spacer().frame(height: 16)
         }
         .padding(.horizontal, 24)
@@ -74,4 +85,5 @@ struct MenuView: View {
     ContentView()
         .environment(HighScoreService())
         .environment(FlipStats())
+        .environment(AdManager())
 }
