@@ -1,0 +1,41 @@
+VERSION 1.1 SUBMISSION CHECKLIST
+Do this only after Apple has approved 1.0. Use the newest build (1.1 (11) or later).
+
+1. App Store Connect > the app > "+" next to iOS App > version 1.1.
+2. Paste the texts below. Select the build.
+3. Screenshots: delete the 1.0 ones and upload the 5 files in appstore/screenshots-1.1/1206x2622/
+   (or, better, real screenshots taken on your iPhone with side button + volume up).
+4. Scroll to "Game Center": switch it on and add the "Best streak" leaderboard.
+5. App Privacy: update to the answers under APP PRIVACY below, then Publish.
+6. Add for Review > Submit.
+
+WHAT'S NEW IN THIS VERSION (max 4000):
+Meet Guess mode!
+
+• Choose Decide or Guess when you open the app
+• Guess: call Heads or Tails before every flip and build a streak
+• Milestones at 10 and 20 in a row, and a secret at 25
+• Top 10 high score lists for your zip code, your country and the whole world, with Game Center
+• Decide works just like before: tap to flip
+
+PROMOTIONAL TEXT (max 170):
+Call Heads or Tails and see how long your luck lasts. Beat the top 10 in your zip code, your country and the world.
+
+SUBTITLE (max 30):
+Decide, or guess the streak
+(27 characters; replaces "Tap to flip. Simple as that.")
+
+DESCRIPTION: unchanged, see listing.txt (already describes both modes).
+
+KEYWORDS (max 100):
+coin,flip,toss,heads,tails,decide,guess,streak,random,leaderboard,game,kron,mynt
+(80 characters)
+
+APP PRIVACY (Data Used to Track You: none; all "linked to you", purpose App Functionality):
+• Location > Coarse Location (the postal code)
+• Identifiers > User ID (Game Center player ID)
+• Usage Data > Gameplay Content (best streak)
+Privacy policy page already updated: https://andersn-rgb.github.io/flip-a-coin/privacy.html
+
+REVIEW NOTES:
+The start screen offers Decide (tap anywhere to flip) and Guess (pick Heads or Tails before each flip; the streak continues until a wrong guess, then Game Over shows the high score lists). Game Center sign-in and location access are optional; the app works fully without them. The zip code list uses the postal code only. Reaching 10, 20 or 25 in a row shows a milestone card; 25 is about 1 in 33 million, so reviewers will not normally see it.
