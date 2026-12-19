@@ -4,7 +4,7 @@
 <dict>
 	<!-- AdMob App ID for Flip a Coin (iOS). Google's test App ID is ca-app-pub-3940256099942544~1458002511. -->
 	<key>GADApplicationIdentifier</key>
-	<string>ca-app-pub-3940256099942544~1458002511</string>
+	<string>ca-app-pub-7913853762970171~8500027146</string>
 	<!-- Ad networks Google works with, from developers.google.com/admob/ios/quick-start -->
 	<key>SKAdNetworkItems</key>
 	<array>

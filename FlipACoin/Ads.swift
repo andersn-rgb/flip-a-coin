@@ -16,9 +16,13 @@ final class AdManager {
     /// Flips between two ads.
     static let flipsPerAd = 100
 
-    /// Google's public test ad unit. Replace with the real interstitial ad unit ID from AdMob
-    /// (and GADApplicationIdentifier in FlipACoin-Info.plist with the real App ID) before release.
+    /// The "Every 100 flips" interstitial ad unit in AdMob. Debug builds use Google's test ad unit,
+    /// so running the app from Xcode never shows (or counts clicks on) real ads.
+    #if DEBUG
     static let interstitialUnitID = "ca-app-pub-3940256099942544/4411468910"
+    #else
+    static let interstitialUnitID = "ca-app-pub-7913853762970171/6113536955"
+    #endif
 
     private enum Key {
         static let flipsSinceAd = "adFlipsSinceLastAd"
