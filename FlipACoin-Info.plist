@@ -2,8 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- AdMob App ID. This is Google's public TEST App ID: replace it with the real one from AdMob before release
-	     (and AdManager.interstitialUnitID in FlipACoin/Ads.swift). -->
+	<!-- AdMob App ID for Flip a Coin (iOS). Google's test App ID is ca-app-pub-3940256099942544~1458002511. -->
 	<key>GADApplicationIdentifier</key>
 	<string>ca-app-pub-3940256099942544~1458002511</string>
 	<!-- Ad networks Google works with, from developers.google.com/admob/ios/quick-start -->
