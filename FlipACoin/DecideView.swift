@@ -5,6 +5,7 @@ struct DecideView: View {
     var onMenu: () -> Void
 
     @Environment(FlipStats.self) private var flips
+    @Environment(AdManager.self) private var ads
 
     @State private var coin = CoinAnimator()
     @State private var resultText = "Tap to flip"
@@ -50,6 +51,7 @@ struct DecideView: View {
             resultText = landedHeads ? "Heads" : "Tails"
             landings += 1
             flips.recordFlip(heads: landedHeads)
+            ads.flipLanded()
         }
     }
 }

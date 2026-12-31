@@ -17,6 +17,7 @@ struct GuessView: View {
 
     @Environment(HighScoreService.self) private var scores
     @Environment(FlipStats.self) private var flips
+    @Environment(AdManager.self) private var ads
     @State private var coin = CoinAnimator()
     @State private var streak = 0
     @State private var message = "Heads or tails?"
@@ -96,6 +97,7 @@ struct GuessView: View {
     private func guess(heads: Bool) {
         coin.flip { landedHeads in
             flips.recordFlip(heads: landedHeads)
+            ads.flipLanded()
             let side = landedHeads ? "Heads" : "Tails"
             if landedHeads == heads {
                 correctGuesses += 1
