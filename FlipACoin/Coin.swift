@@ -64,6 +64,9 @@ struct CoinView: View, Animatable {
 struct CoinFace: View {
     let isHeads: Bool
 
+    /// Sponsor artwork from CloudKit, if a sponsor is running in the player's country.
+    private var sponsors: SponsorFaces { .shared }
+
     private let gold = LinearGradient(
         colors: [Color(red: 1.00, green: 0.87, blue: 0.45),
                  Color(red: 0.85, green: 0.62, blue: 0.16),
@@ -73,24 +76,58 @@ struct CoinFace: View {
     private let engraving = Color(red: 0.55, green: 0.36, blue: 0.05)
 
     var body: some View {
+        let sponsorImage = sponsors.image(heads: isHeads)
+        let fill = sponsors.current?.fill ?? false
         GeometryReader { geo in
             let size = min(geo.size.width, geo.size.height)
             ZStack {
                 Circle().fill(gold)
+                if let sponsorImage, fill {
+                    // Round artwork covering the whole face inside the gold rim.
+                    Image(uiImage: sponsorImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size * 0.86, height: size * 0.86)
+                        .clipShape(Circle())
+                }
                 Circle()
                     .strokeBorder(engraving.opacity(0.6), lineWidth: size * 0.03)
                     .padding(size * 0.07)
-                VStack(spacing: size * 0.03) {
-                    Image(systemName: isHeads ? "crown.fill" : "star.fill")
-                        .font(.system(size: size * 0.3))
-                    Text(isHeads ? "HEADS" : "TAILS")
-                        .font(.system(size: size * 0.11, weight: .heavy, design: .serif))
-                        .tracking(2)
+                if let sponsorImage, !fill {
+                    // A logo on the gold coin, with the side named below it.
+                    VStack(spacing: size * 0.03) {
+                        Image(uiImage: sponsorImage)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: size * 0.5, height: size * 0.4)
+                        label(size: size * 0.09)
+                    }
+                } else if sponsorImage == nil {
+                    VStack(spacing: size * 0.03) {
+                        Image(systemName: isHeads ? "crown.fill" : "star.fill")
+                            .font(.system(size: size * 0.3))
+                        label(size: size * 0.11)
+                    }
+                    .foregroundStyle(engraving)
                 }
-                .foregroundStyle(engraving)
             }
             .frame(width: size, height: size)
         }
         .aspectRatio(1, contentMode: .fit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText(sponsored: sponsorImage != nil))
+    }
+
+    private func label(size: CGFloat) -> some View {
+        Text(isHeads ? "HEADS" : "TAILS")
+            .font(.system(size: size, weight: .heavy, design: .serif))
+            .tracking(2)
+            .foregroundStyle(engraving)
+    }
+
+    private func accessibilityText(sponsored: Bool) -> String {
+        let side = isHeads ? "Heads" : "Tails"
+        guard sponsored, let name = sponsors.current?.name, !name.isEmpty else { return side }
+        return "\(side), \(name)"
     }
 }
